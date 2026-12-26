@@ -1,28 +1,37 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:qcc_core/qcc_core.dart';
 
 import '../model/session.dart';
 import '../model/vault.dart';
+import '../net/bridge.dart';
 import '../net/conn.dart';
 import '../net/manage.dart';
 import '../net/qssl.dart';
+import '../net/release.dart';
+import '../net/update.dart';
 import 'dialogs.dart';
 
-/// 网关设置：概览、邮件通报、安全记录。[onSsh] 打开原有的 SSH 开关流程。
+/// 网关设置：概览（含升级）、端口映射、邮件通报、安全记录。[onSsh] 打开 SSH 开关流程；[onLogin] 重新登录；[bridges] 由主页保存，离开本页后继续工作。
 class GatewayPage extends StatefulWidget {
   final VpsSession session;
   final Vault vault;
   final Future<void> Function() onSsh;
-  const GatewayPage({super.key, required this.session, required this.vault, required this.onSsh});
+  final Future<bool> Function() onLogin;
+  final Map<String, LocalBridge> bridges;
+  const GatewayPage({super.key, required this.session, required this.vault, required this.onSsh, required this.onLogin, required this.bridges});
   @override
   State<GatewayPage> createState() => _GatewayPageState();
 }
 
 class _GatewayPageState extends State<GatewayPage> {
-  static const _tabs = [(Icons.dashboard_outlined, '概览', 'overview'), (Icons.mail_outline, '邮件通报', 'mail'), (Icons.history, '安全记录', 'events')];
+  static const _tabs = [(Icons.dashboard_outlined, '概览', 'overview'), (Icons.swap_horiz, '端口映射', 'maps'), (Icons.mail_outline, '邮件通报', 'mail'), (Icons.history, '安全记录', 'events')];
   int _i = 0, _req = 0;
   Map<String, dynamic>? _data;
-  String? _err;
+  String? _err, _latest;
   bool _busy = false;
 
   // 邮件表单
@@ -60,8 +69,9 @@ class _GatewayPageState extends State<GatewayPage> {
     });
     try {
       final d = await _m().read(_tabs[i].$3);
+      if (i == 0) _latest = await GatewayUpdate.latest();
       if (!mounted || r != _req) return;
-      if (i == 1) {
+      if (i == 2) {
         _to.text = '${d['to'] ?? ''}';
         _name.text = '${d['name'] ?? _s.vps.title}';
         _zone = d['on'] == true ? '${d['zone']}' : _deviceZone();
@@ -126,7 +136,10 @@ class _GatewayPageState extends State<GatewayPage> {
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
                       Text(_err!, style: TextStyle(color: cs.error)),
                       const SizedBox(height: 12),
-                      OutlinedButton(onPressed: _load, child: const Text('重试')),
+                      Wrap(spacing: 12, children: [
+                        OutlinedButton(onPressed: _load, child: const Text('重试')),
+                        if (_err!.contains('版本较旧')) FilledButton(onPressed: () => _upgrade(null), child: const Text('升级网关…')),
+                      ]),
                     ]))
                   : d == null
                       ? const Center(child: CircularProgressIndicator())
@@ -134,7 +147,7 @@ class _GatewayPageState extends State<GatewayPage> {
                           padding: const EdgeInsets.all(20),
                           child: Align(
                               alignment: Alignment.topLeft,
-                              child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: switch (_i) { 0 => _overview(cs, d), 1 => _mail(cs, d), _ => _events(cs, d) })))),
+                              child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: switch (_i) { 0 => _overview(cs, d), 1 => _maps(cs, d), 2 => _mail(cs, d), _ => _events(cs, d) })))),
         ]));
   }
 
@@ -150,6 +163,14 @@ class _GatewayPageState extends State<GatewayPage> {
               leading: _icon(cs, worst, 32),
               title: Text(switch (worst) { Level.ok => '这台服务器状态良好', Level.warn => '有几项建议处理', Level.bad => '有问题需要处理' }, style: Theme.of(context).textTheme.titleMedium),
               subtitle: Text('网关 ${d['version']} · ${d['os']} · 已运行 ${up.inDays > 0 ? '${up.inDays} 天' : '${up.inHours} 小时 ${up.inMinutes % 60} 分'}'))),
+      if (_latest != null && GatewayUpdate.newer(_latest!, '${d['version']}'))
+        Card(
+            color: cs.primaryContainer,
+            child: ListTile(
+                leading: const Icon(Icons.system_update_alt),
+                title: Text('网关有新版本 $_latest'),
+                subtitle: const Text('升级时连接会断开几秒。密钥、公钥和设置都保留；新版本不正常会自动退回。'),
+                trailing: FilledButton(onPressed: _busy ? null : () => _upgrade('${d['version']}'), child: const Text('升级')))),
       const SizedBox(height: 8),
       Card(
           child: Column(children: [
@@ -159,7 +180,7 @@ class _GatewayPageState extends State<GatewayPage> {
               title: Text(x.title),
               subtitle: x.detail.isEmpty ? null : Text(x.detail),
               trailing: switch (x.fix) {
-                'mail' => FilledButton.tonal(onPressed: () => _go(1), child: const Text('去设置')),
+                'mail' => FilledButton.tonal(onPressed: () => _go(2), child: const Text('去设置')),
                 'ssh' => FilledButton.tonal(
                     onPressed: () async {
                       await widget.onSsh();
@@ -189,7 +210,7 @@ class _GatewayPageState extends State<GatewayPage> {
                     SizedBox(width: 90, child: Text('${p['proto']} ${p['port']}', style: const TextStyle(fontWeight: FontWeight.w600))),
                     Expanded(
                         child: Text(
-                            p['gateway'] == true ? 'Qcc_Gateway（Qcc_term 的入口，不要关闭）' : [if ('${p['unit']}'.isNotEmpty) p['unit'], if ('${p['program']}'.isNotEmpty) p['program']].join('  ').ifEmpty('未知程序'),
+                            p['gateway'] == true && p['port'] == d['port'] ? 'Qcc_Gateway（Qcc_term 的入口，不要关闭）' : isGateway(p) ? 'Qcc_Gateway 端口映射' : [if ('${p['unit']}'.isNotEmpty) p['unit'], if ('${p['program']}'.isNotEmpty) p['program']].join('  ').ifEmpty('未知程序'),
                             overflow: TextOverflow.ellipsis)),
                   ])),
         ],
@@ -214,6 +235,207 @@ class _GatewayPageState extends State<GatewayPage> {
                 Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Text(value, style: Theme.of(context).textTheme.titleMedium)),
                 LinearProgressIndicator(value: used.clamp(0, 1).toDouble(), color: used > .9 ? cs.error : used > .8 ? Colors.amber : cs.primary),
               ]))));
+
+  // ═══ 升级 ═════════════════════════════════════════════════════
+
+  Future<void> _upgrade(String? from) async {
+    final to = _latest ?? await GatewayUpdate.latest(force: true);
+    if (!mounted) return;
+    if (to == null) return toast(context, '连不上 GitHub，查不到最新版本');
+    if (!await confirm(context, '升级网关到 $to', '${from == null ? '' : '当前版本 $from。'}服务器会从 GitHub 下载新版本并核对文件，然后重启网关。\n\n· 打开的终端会断开，正在运行的命令会中断；用 nohup 或系统服务运行的程序不受影响\n· 完成后需要重新登录一次${releaseAddress.isEmpty ? '\n· 目前是测试阶段：安装包还没有发布者签名，安全性依赖 GitHub 账号' : ''}', action: '开始升级')) return;
+    if (!mounted) return;
+    final log = ValueNotifier<String>('正在开始…');
+    unawaited(showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PopScope(
+            canPop: false,
+            child: AlertDialog(
+                title: Text('正在升级到 $to'),
+                content: SizedBox(
+                    width: 460,
+                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const LinearProgressIndicator(),
+                      const SizedBox(height: 14),
+                      ValueListenableBuilder(valueListenable: log, builder: (_, v, _) => Text(v, style: const TextStyle(fontFamily: 'monospace', fontSize: 12))),
+                    ]))))));
+    String? fail;
+    var cut = false;
+    try {
+      final c = _s.fileConn;
+      if (c == null) throw GwError(0, '服务器没有连接');
+      await GatewayUpdate.start(c, to);
+      final end = DateTime.now().add(const Duration(minutes: 10));
+      while (true) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (!_s.online || c.isClosed) {
+          cut = true;
+          break;
+        }
+        final (st, out) = await GatewayUpdate.progress(c);
+        if (out.isNotEmpty) log.value = out;
+        if (st == 'failed' || st == 'inactive') {
+          if (await GatewayUpdate.installed(c) != to) fail = '没有升级，仍在使用原来的版本。\n\n$out';
+          break;
+        }
+        if (DateTime.now().isAfter(end)) throw GwError(0, '超过 10 分钟没有完成');
+      }
+    } on GwError catch (e) {
+      // 网关重启时连接会断开，这是正常的
+      if (!_s.online || e.code == GwError.stopping || e.code == 0) {
+        cut = true;
+      } else {
+        fail = e.message;
+      }
+    }
+    if (cut) {
+      log.value = '网关正在重启…';
+      await Future<void>.delayed(const Duration(seconds: 8));
+    }
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+    if (fail == null && cut) {
+      if (!await widget.onLogin() || !mounted) {
+        if (mounted) setState(() => _err = '网关已重启，请重新登录后查看版本');
+        return;
+      }
+      try {
+        final v = await GatewayUpdate.installed(_s.fileConn!);
+        if (v != to) fail = '新版本没有通过自检，已自动退回 $v。';
+      } on GwError catch (e) {
+        fail = '无法确认版本：${e.message}';
+      }
+    }
+    if (!mounted) return;
+    await confirm(context, fail == null ? '升级完成' : '升级没有成功', fail ?? '网关现在是 $to。', action: '知道了');
+    if (mounted) _load();
+  }
+
+  // ═══ 端口映射 ═════════════════════════════════════════════════
+
+  Widget _maps(ColorScheme cs, Map<String, dynamic> d) {
+    final l = [for (final x in d['maps'] as List) x as Map<String, dynamic>], small = TextStyle(fontSize: 12, color: cs.onSurfaceVariant);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(child: Text('把本机的网站或程序，用 QCC-SSL 加密后对外提供', style: Theme.of(context).textTheme.titleSmall)),
+        FilledButton.icon(onPressed: _busy ? null : () => _editMap(d, null), icon: const Icon(Icons.add, size: 18), label: const Text('添加')),
+      ]),
+      const SizedBox(height: 4),
+      Text('公网上的部分使用 ML-KEM-1024 / ML-DSA-87，应用本身不用修改。应用应该只监听 127.0.0.1，否则别人仍然能绕过网关直接访问。', style: small),
+      const SizedBox(height: 12),
+      if (l.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Center(child: Text('还没有端口映射'))),
+      for (final x in l) _mapCard(cs, d, x),
+    ]);
+  }
+
+  String _bridgeKey(Map<String, dynamic> x) => '${_s.vps.admin}|${x['name']}';
+
+  Widget _mapCard(ColorScheme cs, Map<String, dynamic> d, Map<String, dynamic> x) {
+    final port = (x['port'] as num).toInt(), http = x['http'] == true, access = '${x['access']}', b = widget.bridges[_bridgeKey(x)];
+    final notes = [
+      if ('${x['app']}'.isEmpty) '本机端口 ${x['local']} 现在没有程序在运行',
+      if (x['exposed'] == true) '应用仍然直接对外开放，建议改为只监听 127.0.0.1',
+      if (x['listening'] != true) port == x['local'] ? '对外端口还没有打开：应用占用了所有网卡，请改为只监听 127.0.0.1（刚保存时请等几秒再刷新）' : '对外端口还没有打开（刚保存时请等几秒再刷新）',
+    ];
+    return Card(
+        child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Icon(http ? Icons.language : Icons.lan_outlined, size: 20, color: cs.primary),
+                const SizedBox(width: 10),
+                Expanded(child: Text('${x['name']}', style: Theme.of(context).textTheme.titleMedium)),
+                TextButton(onPressed: _busy ? null : () => _editMap(d, x), child: const Text('修改')),
+                TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () async {
+                            if (!await confirm(context, '删除映射 ${x['name']}？', '正在使用它的连接会断开。应用本身不受影响。', action: '删除', danger: true)) return;
+                            if (!await _change('map.del', {'name': x['name']}, '删除端口映射 ${x['name']}')) return;
+                            await widget.bridges.remove(_bridgeKey(x))?.close();
+                            if (mounted) _reload();
+                          },
+                    child: Text('删除', style: TextStyle(color: cs.error))),
+              ]),
+              const SizedBox(height: 6),
+              SelectableText('外网 ${port == 0 ? '${d['port']}（主端口，名称 ${x['name']}）' : port}  →  ${x['host']}:${x['local']}${'${x['app']}'.isEmpty ? '' : '  ${x['app']}'}'),
+              const SizedBox(height: 4),
+              Text('${http ? '网站' : '其他程序（TCP）'} · ${access.isEmpty ? '任何人都可以访问' : '只允许 ${access.split(',').length} 个证书'}${'${x['site']}'.isEmpty ? '' : ' · 域名 ${x['site']}'}', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+              for (final n in notes) Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [const Icon(Icons.info_outline, size: 16, color: Colors.amber), const SizedBox(width: 6), Expanded(child: Text(n, style: const TextStyle(fontSize: 12)))])),
+              const SizedBox(height: 10),
+              if (b == null)
+                OutlinedButton.icon(onPressed: _busy ? null : () => _openBridge(d, x), icon: Icon(http ? Icons.open_in_browser : Icons.cable, size: 18), label: Text(http ? '经 QCC-SSL 在浏览器打开' : '在本机打开入口'))
+              else
+                Row(children: [
+                  const Icon(Icons.lock_outline, size: 16, color: Colors.greenAccent),
+                  const SizedBox(width: 6),
+                  Expanded(child: SelectableText('本机入口 ${b.address}', style: const TextStyle(fontSize: 13))),
+                  if (http) TextButton(onPressed: () => _browse(b.address), child: const Text('打开浏览器')),
+                  TextButton(onPressed: () => Clipboard.setData(ClipboardData(text: b.address)), child: const Text('复制')),
+                  TextButton(
+                      onPressed: () async {
+                        widget.bridges.remove(_bridgeKey(x));
+                        await b.close();
+                        if (mounted) setState(() {});
+                      },
+                      child: const Text('关闭')),
+                ]),
+            ])));
+  }
+
+  /// 保存后网络进程会重启，连接断开几秒再自动恢复。
+  Future<void> _reload() async {
+    setState(() => _data = null);
+    await Future<void>.delayed(const Duration(seconds: 2));
+    for (var i = 0; i < 20 && mounted && !_s.online && _s.state != LinkState.offline; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    if (mounted) await _load();
+  }
+
+  Future<void> _editMap(Map<String, dynamic> d, Map<String, dynamic>? old) async {
+    final r = await showDialog<Map<String, Object?>>(context: context, builder: (_) => _MapDialog(old, (d['port'] as num).toInt(), _s.vps.cert));
+    if (r == null || !mounted) return;
+    if (await _change('map.set', {...r, 'create': old == null}, '${old == null ? '添加' : '修改'}端口映射 ${r['name']}') && mounted) await _reload();
+  }
+
+  Future<void> _openBridge(Map<String, dynamic> d, Map<String, dynamic> x) async {
+    final access = '${x['access']}'.isEmpty ? const <String>[] : '${x['access']}'.split(',');
+    QccKeyPair? k;
+    if (access.isNotEmpty) {
+      final mine = access.where((a) => widget.vault.of(a) != null).firstOrNull;
+      if (mine == null) return toast(context, '这个映射只允许名单里的证书，本机没有其中任何一张');
+      k = await askUnlock(context, widget.vault, mine, '访问 ${x['name']}');
+      if (k == null || !mounted) return;
+    }
+    setState(() => _busy = true);
+    final sk = k?.secretKeyCopy;
+    try {
+      final b = await LocalBridge.open(
+          host: _s.vps.host, gatewayPort: _s.vps.port, nodeId: _s.vps.node, target: '${x['name']}', http: x['http'] == true,
+          me: k == null ? null : GwIdentity(k.address, QccMLDSA87.hexToBytes(k.publicKeyHex), (m) => QccMLDSA87.signSync(sk!, m)));
+      widget.bridges[_bridgeKey(x)] = b;
+      if (x['http'] == true) await _browse(b.address);
+    } on GwError catch (e) {
+      if (mounted) await confirm(context, '打不开', e.message, action: '知道了');
+    } finally {
+      sk?.fillRange(0, sk.length, 0);
+      k?.wipe();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _browse(String url) async {
+    try {
+      final r = Platform.isMacOS
+          ? await Process.run('/usr/bin/open', [url])
+          : Platform.isWindows
+              ? await Process.run('rundll32', ['url.dll,FileProtocolHandler', url])
+              : await Process.run('xdg-open', [url]);
+      if (r.exitCode == 0) return;
+    } catch (_) {}
+    if (mounted) toast(context, '没有自动打开浏览器，请复制地址手工打开');
+  }
 
   // ═══ 邮件通报 ═════════════════════════════════════════════════
 
@@ -315,20 +537,115 @@ class _GatewayPageState extends State<GatewayPage> {
       Text('最近的登录和安全事件（时间按本机时区）', style: Theme.of(context).textTheme.titleSmall),
       const SizedBox(height: 8),
       if (l.isEmpty) const Text('还没有记录'),
-      for (final e in l)
+      for (final (e, n) in mergeEvents(l))
         () {
           final (text, note) = eventText(e);
-          final who = [if (e['name'] != null) e['name'], if (e['ip'] != null) e['ip'], if (e['device'] != null) e['device']].join(' · ');
+          final who = [if (e['name'] != null) e['name'], if (e['ip'] != null) '${e['ip']}${'${e['country'] ?? ''}'.isEmpty ? '' : '（${e['country']}）'}', if (e['device'] != null) e['device']].join(' · ');
           return Padding(
               padding: const EdgeInsets.symmetric(vertical: 5),
               child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 SizedBox(width: 160, child: Text(_time(e['at']), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))),
-                Expanded(child: Text(text, style: TextStyle(color: note ? Colors.amber : null))),
+                Expanded(child: Text(n > 1 && !'${e['event']}'.startsWith('login.ok') && e['event'] != 'login.resume' ? '$text（$n 次）' : text, style: TextStyle(color: note ? Colors.amber : null))),
                 const SizedBox(width: 12),
-                Expanded(child: SelectableText(who, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))),
+                Expanded(flex: 2, child: SelectableText(who, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))),
               ]));
         }(),
+      const SizedBox(height: 12),
+      Text('国家由离线数据判断，仅供参考；VPN 和机房的 IP 可能不准。IP Geolocation by DB-IP.com', style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
     ]);
+  }
+}
+
+/// 添加 / 修改端口映射。
+class _MapDialog extends StatefulWidget {
+  final Map<String, dynamic>? old;
+  final int mainPort;
+  final String myCert;
+  const _MapDialog(this.old, this.mainPort, this.myCert);
+  @override
+  State<_MapDialog> createState() => _MapDialogState();
+}
+
+class _MapDialogState extends State<_MapDialog> {
+  late final o = widget.old;
+  late final _name = TextEditingController(text: '${o?['name'] ?? ''}'), _local = TextEditingController(text: '${o?['local'] ?? ''}');
+  late final _port = TextEditingController(text: (o?['port'] as num? ?? 0) == 0 ? '' : '${o!['port']}'), _site = TextEditingController(text: '${o?['site'] ?? ''}');
+  late final _list = TextEditingController(text: '${o?['access'] ?? ''}'.isEmpty ? widget.myCert : '${o!['access']}'.replaceAll(',', '\n'));
+  late bool _http = o?['http'] != false, _own = o == null || (o!['port'] as num) != 0, _public = o != null && '${o!['access']}'.isEmpty;
+  String? _err;
+
+  @override
+  void dispose() {
+    for (final t in [_name, _local, _port, _site, _list]) {
+      t.dispose();
+    }
+    super.dispose();
+  }
+
+  void _ok() {
+    final name = _name.text.trim(), local = int.tryParse(_local.text.trim()) ?? 0, port = _own ? int.tryParse(_port.text.trim().isEmpty ? _local.text.trim() : _port.text.trim()) ?? 0 : 0;
+    final list = [for (final x in _list.text.split(RegExp(r'[\s,，]+'))) if (x.isNotEmpty) x];
+    final e = !RegExp(r'^[a-z0-9-]{1,32}$').hasMatch(name)
+        ? '名称只能用小写字母、数字和 -'
+        : local < 1 || local > 65535
+            ? '请填写应用在本机的端口'
+            : _own && (port < 1024 || port > 65535)
+                ? '对外端口要在 1024–65535 之间'
+                : _own && port == widget.mainPort
+                    ? '$port 是网关自己的端口，请换一个'
+                    : !_public && (list.isEmpty || list.any((x) => !RegExp(r'^Q[1-9A-HJ-NP-Za-km-z]{33}$').hasMatch(x)))
+                        ? '请填写允许访问的证书地址，每行一个'
+                        : null;
+    if (e != null) return setState(() => _err = e);
+    Navigator.pop(context, {'name': name, 'http': _http, 'local': local, 'port': port, 'site': _http ? _site.text.trim() : '', 'access': _public ? 'public' : list.join(',')});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final small = Theme.of(context).textTheme.bodySmall;
+    return AlertDialog(
+      title: Text(o == null ? '添加端口映射' : '修改 ${o!['name']}'),
+      content: SizedBox(
+          width: 500,
+          child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(child: TextField(controller: _name, enabled: o == null, autofocus: o == null, decoration: const InputDecoration(labelText: '名称，例如 safe'))),
+              const SizedBox(width: 16),
+              Expanded(child: TextField(controller: _local, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '应用在本机的端口，例如 8080'))),
+            ]),
+            const SizedBox(height: 14),
+            SegmentedButton<bool>(
+                segments: const [ButtonSegment(value: true, label: Text('网站（HTTP）')), ButtonSegment(value: false, label: Text('其他程序（TCP）'))],
+                selected: {_http},
+                onSelectionChanged: (v) => setState(() => _http = v.first)),
+            if (_http) ...[
+              const SizedBox(height: 4),
+              Text('填写应用的 HTTP 端口，不要填 HTTPS 端口：公网这一段由 QCC-SSL 加密。', style: small),
+              TextField(controller: _site, autocorrect: false, decoration: const InputDecoration(labelText: '域名（可选）', helperText: '一台服务器有多个网站时填写，例如 safe.qccio.com')),
+            ],
+            const SizedBox(height: 8),
+            CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _own,
+                onChanged: (v) => setState(() => _own = v ?? true),
+                title: const Text('单独开放一个对外端口'),
+                subtitle: Text(_own ? '客户端直接连接这个端口' : '不开放新端口，客户端经 ${widget.mainPort} 按名称访问')),
+            if (_own) TextField(controller: _port, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '对外端口（不填 = 与本机端口相同）')),
+            const SizedBox(height: 14),
+            SegmentedButton<bool>(
+                segments: const [ButtonSegment(value: false, label: Text('只允许指定的证书')), ButtonSegment(value: true, label: Text('任何人'))],
+                selected: {_public},
+                onSelectionChanged: (v) => setState(() => _public = v.first)),
+            if (!_public) ...[
+              const SizedBox(height: 8),
+              TextField(controller: _list, minLines: 1, maxLines: 5, autocorrect: false, style: const TextStyle(fontFamily: 'monospace', fontSize: 12), decoration: const InputDecoration(labelText: '证书地址，每行一个', helperText: '他们只能访问这个应用，不能登录服务器')),
+            ],
+            if (_err != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_err!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
+          ]))),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')), FilledButton(onPressed: _ok, child: const Text('保存'))],
+    );
   }
 }
 

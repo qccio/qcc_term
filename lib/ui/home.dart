@@ -8,9 +8,11 @@ import 'package:xterm/xterm.dart';
 import '../model/session.dart';
 import '../model/store.dart';
 import '../model/vault.dart';
+import '../net/bridge.dart';
 import '../net/conn.dart';
 import '../net/deploy.dart';
 import '../net/qssl.dart';
+import '../net/update.dart';
 import 'deploy.dart';
 import 'dialogs.dart';
 import 'files_panel.dart';
@@ -28,6 +30,8 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final Map<String, VpsSession> _sessions = {}; // adminId → 会话
+  final Map<String, LocalBridge> _bridges = {}; // adminId|映射名称 → 本机入口
+  final Set<String> _outdated = {}; // 网关有新版本的服务器
   Vps? _cur;
   ShellTab? _tab;
   Timer? _clock;
@@ -90,9 +94,10 @@ class _HomePageState extends State<HomePage> {
     try {
       await Future.wait([
         for (final v in list)
-              () async {
+          () async {
             try {
               await _of(v).connect(me, _store.ttlMinutes);
+              unawaited(_checkVersion(v));
               if (mounted && (_cur == null || list.length == 1)) setState(() => _select(v));
             } on GwError catch (e) {
               all = false;
@@ -206,10 +211,10 @@ class _HomePageState extends State<HomePage> {
       final a = await showDialog<String>(
           context: context,
           builder: (c) => AlertDialog(title: Text('${v.title} 的 SSH'), content: SelectableText(st), actions: [
-            TextButton(onPressed: () => Navigator.pop(c), child: const Text('取消')),
-            OutlinedButton(onPressed: () => Navigator.pop(c, 'on'), child: const Text('打开 SSH')),
-            FilledButton(onPressed: () => Navigator.pop(c, 'off'), child: const Text('关闭 SSH')),
-          ]));
+                TextButton(onPressed: () => Navigator.pop(c), child: const Text('取消')),
+                OutlinedButton(onPressed: () => Navigator.pop(c, 'on'), child: const Text('打开 SSH')),
+                FilledButton(onPressed: () => Navigator.pop(c, 'off'), child: const Text('关闭 SSH')),
+              ]));
       if (a == null) return;
       final (rc, out) = await run(a);
       if (rc != 0) throw GwError(GwError.io, out);
@@ -230,6 +235,9 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _drop(Vps v) {
+    for (final k in [for (final k in _bridges.keys) if (k.startsWith('${v.admin}|')) k]) {
+      _bridges.remove(k)?.close();
+    }
     final s = _sessions.remove(v.admin);
     s?.removeListener(_refresh);
     s?.disconnect();
@@ -278,7 +286,17 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  void _gateway(Vps v) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => GatewayPage(session: _of(v), vault: widget.vault, onSsh: () => _ssh(v))));
+  void _gateway(Vps v) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => GatewayPage(session: _of(v), vault: widget.vault, onSsh: () => _ssh(v), onLogin: () => _login([v]), bridges: _bridges))).then((_) => _checkVersion(v));
+
+  /// 登录后在后台查一次版本；查不到就不提示。
+  Future<void> _checkVersion(Vps v) async {
+    try {
+      final c = _of(v).fileConn, to = await GatewayUpdate.latest();
+      if (c == null || to == null) return;
+      final old = GatewayUpdate.newer(to, await GatewayUpdate.installed(c));
+      if (mounted) setState(() => old ? _outdated.add(v.admin) : _outdated.remove(v.admin));
+    } on GwError catch (_) {}
+  }
 
   Color _dot(VpsSession? s) => switch (s?.state) { LinkState.online => Colors.greenAccent, LinkState.connecting || LinkState.reconnecting => Colors.amber, _ => Colors.grey };
 
@@ -289,27 +307,27 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _sidebar(ColorScheme cs) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-    Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
-        child: Row(children: [
-          const Expanded(child: Text('VPS', style: TextStyle(fontWeight: FontWeight.w600))),
-          PopupMenuButton<bool>(
-              icon: const Icon(Icons.add, size: 20),
-              tooltip: '添加 VPS',
-              onSelected: (d) => d ? _deploy() : _add(),
-              itemBuilder: (_) => const [PopupMenuItem(value: true, child: Text('部署新 VPS（root 密码）…')), PopupMenuItem(value: false, child: Text('添加已安装的服务器…'))]),
-          IconButton(
-              icon: const Icon(Icons.settings, size: 18),
-              tooltip: '设置',
-              onPressed: () => showSettings(context, _store, widget.vault, onCreate: () => createCert(context, widget.vault), onPublic: (x) => exportPublicKey(context, widget.vault, x), onExport: (x) => exportLoginFile(context, widget.vault, x), onRemove: (x) async {
-                for (final s in _sessions.values) {
-                  if (s.vps.cert == x) s.disconnect();
-                }
-                await widget.vault.remove(x);
-              })),
-        ])),
-    Expanded(
-        child: ListView(children: [
+        Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
+            child: Row(children: [
+              const Expanded(child: Text('VPS', style: TextStyle(fontWeight: FontWeight.w600))),
+              PopupMenuButton<bool>(
+                  icon: const Icon(Icons.add, size: 20),
+                  tooltip: '添加 VPS',
+                  onSelected: (d) => d ? _deploy() : _add(),
+                  itemBuilder: (_) => const [PopupMenuItem(value: true, child: Text('部署新 VPS（root 密码）…')), PopupMenuItem(value: false, child: Text('添加已安装的服务器…'))]),
+              IconButton(
+                  icon: const Icon(Icons.settings, size: 18),
+                  tooltip: '设置',
+                  onPressed: () => showSettings(context, _store, widget.vault, onCreate: () => createCert(context, widget.vault), onPublic: (x) => exportPublicKey(context, widget.vault, x), onExport: (x) => exportLoginFile(context, widget.vault, x), onRemove: (x) async {
+                        for (final s in _sessions.values) {
+                          if (s.vps.cert == x) s.disconnect();
+                        }
+                        await widget.vault.remove(x);
+                      })),
+            ])),
+        Expanded(
+            child: ListView(children: [
           if (_store.servers.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text('点 + 部署或添加第一台 VPS')),
           for (final g in _store.groups.entries) ...[
             Padding(
@@ -336,18 +354,18 @@ class _HomePageState extends State<HomePage> {
                       icon: const Icon(Icons.more_vert, size: 18),
                       onSelected: (a) => _vpsMenu(v, a),
                       itemBuilder: (_) => [
-                        _of(v).state == LinkState.offline ? const PopupMenuItem(value: 'login', child: Text('登录…')) : const PopupMenuItem(value: 'off', child: Text('断开')),
-                        if (_of(v).online) const PopupMenuItem(value: 'gw', child: Text('网关设置…')),
-                        if (_of(v).online) const PopupMenuItem(value: 'root', child: Text('更换 root 密码…')),
-                        if (_of(v).online) const PopupMenuItem(value: 'ssh', child: Text('SSH 开关…')),
-                        const PopupMenuItem(value: 'edit', child: Text('编辑名称、地址…')),
-                        const PopupMenuItem(value: 'cert', child: Text('更换登录证书…')),
-                        const PopupMenuItem(value: 'del', child: Text('删除…')),
-                      ]),
+                            _of(v).state == LinkState.offline ? const PopupMenuItem(value: 'login', child: Text('登录…')) : const PopupMenuItem(value: 'off', child: Text('断开')),
+                            if (_of(v).online) const PopupMenuItem(value: 'gw', child: Text('网关设置…')),
+                            if (_of(v).online) const PopupMenuItem(value: 'root', child: Text('更换 root 密码…')),
+                            if (_of(v).online) const PopupMenuItem(value: 'ssh', child: Text('SSH 开关…')),
+                            const PopupMenuItem(value: 'edit', child: Text('编辑名称、地址…')),
+                            const PopupMenuItem(value: 'cert', child: Text('更换登录证书…')),
+                            const PopupMenuItem(value: 'del', child: Text('删除…')),
+                          ]),
                   onTap: () => setState(() => _select(v))),
           ],
         ])),
-  ]);
+      ]);
 
   /// 终端右键菜单。
   Future<void> _termMenu(TapDownDetails d, ShellTab t) async {
@@ -402,33 +420,35 @@ class _HomePageState extends State<HomePage> {
           child: Row(children: [
             Expanded(
                 child: ListView(scrollDirection: Axis.horizontal, children: [
-                  for (final (i, x) in s.tabs.indexed)
-                    InkWell(
-                        onTap: () => setState(() => _tab = x),
-                        child: Container(
-                            alignment: Alignment.center,
-                            padding: const EdgeInsets.only(left: 12),
-                            decoration: BoxDecoration(color: x == t ? cs.surfaceContainerHighest : null, border: Border(bottom: BorderSide(width: 2, color: x == t ? cs.primary : Colors.transparent))),
-                            child: Row(children: [
-                              Text('${i + 1} ${x.user}', style: TextStyle(fontSize: 13, color: x.ended ? cs.onSurfaceVariant : null)),
-                              IconButton(
-                                  icon: const Icon(Icons.close, size: 14),
-                                  tooltip: '关闭终端',
-                                  onPressed: () async {
-                                    if (x.ended || await confirm(context, '关闭终端？', '里面正在运行的程序会被结束。', action: '关闭')) s.closeShell(x);
-                                  }),
-                            ]))),
-                  if (s.online)
-                    PopupMenuButton<String>(
-                        tooltip: '新终端',
-                        icon: const Icon(Icons.add, size: 18),
-                        onSelected: (u) async {
-                          await s.openShell(u);
-                          if (mounted && s.tabs.isNotEmpty) setState(() => _tab = s.tabs.last);
-                        },
-                        itemBuilder: (_) => [for (final u in s.users) PopupMenuItem(value: u, child: Text(u))]),
-                ])),
-            if (s.online) IconButton(icon: const Icon(Icons.tune, size: 18), tooltip: '网关设置', onPressed: () => _gateway(v)),
+              for (final (i, x) in s.tabs.indexed)
+                InkWell(
+                    onTap: () => setState(() => _tab = x),
+                    child: Container(
+                        alignment: Alignment.center,
+                        padding: const EdgeInsets.only(left: 12),
+                        decoration: BoxDecoration(color: x == t ? cs.surfaceContainerHighest : null, border: Border(bottom: BorderSide(width: 2, color: x == t ? cs.primary : Colors.transparent))),
+                        child: Row(children: [
+                          Text('${i + 1} ${x.user}', style: TextStyle(fontSize: 13, color: x.ended ? cs.onSurfaceVariant : null)),
+                          IconButton(
+                              icon: const Icon(Icons.close, size: 14),
+                              tooltip: '关闭终端',
+                              onPressed: () async {
+                                if (x.ended || await confirm(context, '关闭终端？', '里面正在运行的程序会被结束。', action: '关闭')) s.closeShell(x);
+                              }),
+                        ]))),
+              if (s.online)
+                PopupMenuButton<String>(
+                    tooltip: '新终端',
+                    icon: const Icon(Icons.add, size: 18),
+                    onSelected: (u) async {
+                      await s.openShell(u);
+                      if (mounted && s.tabs.isNotEmpty) setState(() => _tab = s.tabs.last);
+                    },
+                    itemBuilder: (_) => [for (final u in s.users) PopupMenuItem(value: u, child: Text(u))]),
+            ])),
+            if (s.online) _outdated.contains(v.admin)
+                ? TextButton.icon(onPressed: () => _gateway(v), icon: const Icon(Icons.system_update_alt, size: 16), label: const Text('有新版本', style: TextStyle(fontSize: 12)))
+                : IconButton(icon: const Icon(Icons.tune, size: 18), tooltip: '网关设置', onPressed: () => _gateway(v)),
             if (s.online && left != null)
               Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text('会话剩余 ${left < 60 ? '$left 分钟' : '${left ~/ 60} 小时 ${left % 60} 分'}', style: TextStyle(fontSize: 12, color: left < 5 ? cs.error : cs.onSurfaceVariant))),
           ])),
@@ -439,29 +459,29 @@ class _HomePageState extends State<HomePage> {
             child: Row(children: [
               Expanded(
                   child: Text(switch (s.state) {
-                    LinkState.connecting => '正在登录…',
-                    LinkState.reconnecting => '${s.message}，正在自动重连…',
-                    _ => s.message.isEmpty ? '未登录' : s.message,
-                  })),
+                LinkState.connecting => '正在登录…',
+                LinkState.reconnecting => '${s.message}，正在自动重连…',
+                _ => s.message.isEmpty ? '未登录' : s.message,
+              })),
               if (s.state == LinkState.offline) FilledButton(onPressed: () => _login([v]), child: const Text('登录')),
             ])),
       Expanded(
           child: user == null
               ? const SizedBox()
               : Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            SizedBox(width: 290, child: FilesPanel(key: ValueKey('${v.admin}|$user'), session: s, user: user)),
-            VerticalDivider(width: 1, color: cs.outlineVariant),
-            Expanded(
-                child: t == null
-                    ? const Center(child: Text('点 + 打开终端'))
-                    : _covered(cs, v, s, t, TerminalView(t.terminal,
-                    key: ObjectKey(t),
-                    controller: t.controller,
-                    autofocus: true,
-                    onSecondaryTapDown: (d, _) => _termMenu(d, t),
-                    padding: const EdgeInsets.all(6),
-                    textStyle: const TerminalStyle(fontSize: 13, fontFamily: 'Menlo', fontFamilyFallback: ['Consolas', 'PingFang SC', 'Microsoft YaHei', 'monospace'])))),
-          ])),
+                  SizedBox(width: 290, child: FilesPanel(key: ValueKey('${v.admin}|$user'), session: s, user: user)),
+                  VerticalDivider(width: 1, color: cs.outlineVariant),
+                  Expanded(
+                      child: t == null
+                          ? const Center(child: Text('点 + 打开终端'))
+                          : _covered(cs, v, s, t, TerminalView(t.terminal,
+                              key: ObjectKey(t),
+                              controller: t.controller,
+                              autofocus: true,
+                              onSecondaryTapDown: (d, _) => _termMenu(d, t),
+                              padding: const EdgeInsets.all(6),
+                              textStyle: const TerminalStyle(fontSize: 13, fontFamily: 'Menlo', fontFamilyFallback: ['Consolas', 'PingFang SC', 'Microsoft YaHei', 'monospace'])))),
+                ])),
     ]);
   }
 
@@ -471,9 +491,9 @@ class _HomePageState extends State<HomePage> {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
         body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          SizedBox(width: 230, child: Material(color: cs.surfaceContainerLow, child: _sidebar(cs))),
-          VerticalDivider(width: 1, color: cs.outlineVariant),
-          Expanded(child: _main(cs)),
-        ]));
+      SizedBox(width: 230, child: Material(color: cs.surfaceContainerLow, child: _sidebar(cs))),
+      VerticalDivider(width: 1, color: cs.outlineVariant),
+      Expanded(child: _main(cs)),
+    ]));
   }
 }

@@ -40,7 +40,7 @@ class GatewayManage {
     try {
       return await f();
     } on GwError catch (e) {
-      if (e.message.contains('管理端不支持')) throw GwError(e.code, '服务器上的网关版本较旧。请先升级到 0.4.0 或更新的版本');
+      if (e.message.contains('管理端不支持') || e.message.contains('这个版本的网关不支持')) throw GwError(e.code, '服务器上的网关版本较旧，请先升级');
       rethrow;
     }
   }
@@ -80,14 +80,17 @@ List<Finding> findings(Map<String, dynamic> o) {
   } else {
     r.add(const Finding(Level.ok, 'SSH 已关闭'));
   }
-  final open = {for (final p in o['ports'] as List? ?? const []) if (p['scope'] == 'public' && p['gateway'] != true) '${p['proto']} ${p['port']}'};
-  r.add(open.isEmpty ? const Finding(Level.ok, '只有网关端口对外开放') : Finding(Level.warn, '另有 ${open.length} 个端口可能从外网访问', '${open.join('、')}。不认识或不需要的应该关闭'));
+  final open = {for (final p in o['ports'] as List? ?? const []) if (p['scope'] == 'public' && !isGateway(p as Map)) '${p['proto']} ${p['port']}'};
+  r.add(open.isEmpty ? const Finding(Level.ok, '只有网关的端口对外开放') : Finding(Level.warn, '另有 ${open.length} 个端口可能从外网访问', '${open.join('、')}。不认识或不需要的应该关闭'));
   final disk = n('diskTotalMb') > 0 ? n('diskFreeMb') / n('diskTotalMb') : 1.0, mem = n('memTotalMb') > 0 ? n('memFreeMb') / n('memTotalMb') : 1.0;
   if (disk < .1 && n('diskFreeMb') < 20480) r.add(Finding(disk < .03 ? Level.bad : Level.warn, '磁盘空间不足', '只剩 ${sizeMb(n('diskFreeMb'))}。写满后很多程序会停止工作'));
   if (mem < .1) r.add(Finding(Level.warn, '内存不足', '可用内存只剩 ${sizeMb(n('memFreeMb'))}'));
   if (n('cpu') > 90) r.add(Finding(Level.warn, 'CPU 很忙', '当前使用率 ${n('cpu')}%'));
   return r..sort((a, b) => b.level.index - a.level.index);
 }
+
+/// 网关自己监听的端口（主端口和端口映射）
+bool isGateway(Map p) => '${p['program']}'.startsWith('qcc.gateway.');
 
 String sizeMb(num mb) => mb >= 1024 ? '${(mb / 1024).toStringAsFixed(1)} GB' : '${mb.round()} MB';
 
@@ -102,9 +105,24 @@ String sizeMb(num mb) => mb >= 1024 ? '${(mb / 1024).toStringAsFixed(1)} GB' : '
       'config.denied' => ('修改设置被拒绝：签名无效', true),
       'config.warn' => ('${e['detail'] ?? ''}', true),
       'revoked' => ('授权已撤销，连接已断开', true),
-      'start' => ('网关启动', false),
+      'start' => ('网关启动${e['version'] == null ? '' : ' ${e['version']}'}', false),
       'stop' => ('网关停止', false),
       'net.exit' => ('网络进程异常退出，已自动重启', true),
       'audit.broken' => ('安全日志不完整', true),
       final x => (x, false),
     };
+
+/// 一次登录有终端和文件两条连接：5 秒内内容相同的合并成一条。第二项 = 条数。
+List<(Map<String, dynamic>, int)> mergeEvents(List<Map<String, dynamic>> l) {
+  final r = <(Map<String, dynamic>, int)>[];
+  String key(Map<String, dynamic> e) => [for (final k in const ['event', 'addr', 'ip', 'device', 'detail', 'reason']) e[k]].join('|');
+  for (final e in l) {
+    final p = r.isEmpty ? null : r.last;
+    if (p != null && key(p.$1) == key(e) && ((p.$1['at'] as num) - (e['at'] as num)).abs() <= 5000) {
+      r.last = (p.$1, p.$2 + 1);
+    } else {
+      r.add((e, 1));
+    }
+  }
+  return r;
+}
