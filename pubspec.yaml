@@ -1,0 +1,35 @@
+name: qcc_term
+description: Qcc_term —— 通过 QCC-SSL（ML-KEM-1024 / ML-DSA-87）管理 Qcc_Gateway 服务器的桌面客户端。
+version: 0.1.0+1
+publish_to: none
+
+environment:
+  sdk: ">=3.8.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  qcc_core:
+    path: ../qcc_core            # 按本机实际位置修改
+
+  xterm:                         # 终端显示。源码在工程里，修复 Windows 无法输入
+    path: packages/xterm
+  flutter_secure_storage: ^10.3.4   # 与 Qmail 使用同一版本
+  path_provider: ^2.1.5
+  file_selector: ^1.0.3
+  dartssh2: ^4.5.0               # 只用于首次部署
+  pointycastle: ^4.0.0
+  qr_flutter: ^4.1.0             # 备份二维码（与 qcc_flutter 相同）
+
+# dartssh2 需要 pointycastle 4；qcc_core 声明的是 3.9，两个版本的派生结果已核对一致
+dependency_overrides:
+  pointycastle: ^4.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  config:
+    enable-swift-package-manager: false   # 与 Qmail 相同：qcc_core 走 CocoaPods
