@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../i18n/text.dart';
 import 'conn.dart';
 import 'qssl.dart';
 import 'sha3.dart';
@@ -30,10 +31,10 @@ class ServerLink {
     // 从终端复制时可能带换行、空格或引号
     final s = text.replaceAll(RegExp('[\\s\'"‘’“”]'), '');
     final u = Uri.tryParse(s);
-    if (!s.startsWith('qccgw://')) throw const FormatException('应以 qccgw:// 开头，请复制整行');
-    if (u == null || u.host.isEmpty || !u.hasPort || u.port < 1) throw const FormatException('地址或端口格式不对。IPv6 要整个放在方括号里：qccgw://[2001:db8::1]:9443/…');
+    if (!s.startsWith('qccgw://')) throw FormatException(tr('应以 qccgw:// 开头，请复制整行'));
+    if (u == null || u.host.isEmpty || !u.hasPort || u.port < 1) throw FormatException(tr('地址或端口格式不对。IPv6 要整个放在方括号里：qccgw://[2001:db8::1]:9443/…'));
     final a = u.queryParameters['admin'] ?? '', n = u.queryParameters['node'] ?? '';
-    if (!_addr.hasMatch(a) || !_addr.hasMatch(n)) throw const FormatException('连接串不完整，请复制整行');
+    if (!_addr.hasMatch(a) || !_addr.hasMatch(n)) throw FormatException(tr('连接串不完整，请复制整行'));
     return ServerLink(u.host, u.port, a, n);
   }
 }
@@ -95,7 +96,7 @@ class RemoteFiles {
     final files = [for (final l in const LineSplitter().convert(utf8.decode(b.takeBytes()))) if (l.isNotEmpty) RemoteFile(jsonDecode(l) as Map<String, dynamic>)];
     // 服务器可能已被攻陷：带路径的文件名会让下载写到所选目录之外
     if (files.any((f) => f.name.isEmpty || f.name == '.' || f.name == '..' || f.name.contains(RegExp(r'[/\x00]')))) {
-      throw GwError(GwError.badMessage, '服务器返回了危险的文件名，已停止');
+      throw GwError(GwError.badMessage, tr('服务器返回了危险的文件名，已停止'));
     }
     files.sort((x, y) => x.opensAsDir != y.opensAsDir ? (x.opensAsDir ? -1 : 1) : x.name.toLowerCase().compareTo(y.name.toLowerCase()));
     return ('${s.openedInfo['path'] ?? dir}', files);
@@ -116,7 +117,7 @@ class RemoteFiles {
         for (Uint8List? d; (d = await s.read()) != null;) {
           if (cancelled?.call() ?? false) {
             s.reset();
-            throw GwError(GwError.io, '已取消');
+            throw GwError(GwError.io, tr('已取消'));
           }
           h.add(d!);
           await out.writeFrom(d);
@@ -126,7 +127,7 @@ class RemoteFiles {
         await out.close();
       }
       final c = await s.ctrl();
-      if (c == null || c['sha3'] != hexOf(h.finish())) throw GwError(GwError.io, '下载内容校验失败');
+      if (c == null || c['sha3'] != hexOf(h.finish())) throw GwError(GwError.io, tr('下载内容校验失败'));
       await tmp.rename(to.path);
     } catch (_) {
       if (await tmp.exists()) await tmp.delete();
@@ -142,7 +143,7 @@ class RemoteFiles {
       while (true) {
         final d = await f.read(65536);
         if (d.isEmpty) break;
-        if (cancelled?.call() ?? false) throw GwError(GwError.io, '已取消');
+        if (cancelled?.call() ?? false) throw GwError(GwError.io, tr('已取消'));
         h.add(d);
         await s.write(d);
         on?.call(d.length);
@@ -150,7 +151,7 @@ class RemoteFiles {
       s.sendCtrl({'sha3': hexOf(h.finish())});
       s.eof();
       final r = await s.ctrl();
-      if (r == null || r['ok'] != true) throw GwError(GwError.io, '上传没有得到确认');
+      if (r == null || r['ok'] != true) throw GwError(GwError.io, tr('上传没有得到确认'));
     } catch (_) {
       s.reset();
       rethrow;

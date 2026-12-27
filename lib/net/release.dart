@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:liboqs/liboqs.dart' as oqs;
 
+import '../i18n/text.dart';
 import 'qssl.dart';
 
 /// 网关安装包的发布签名，与网关 qcc.gateway.Release 相同。
@@ -25,17 +26,17 @@ class ReleaseInfo {
       pk = unb64u('${j['key']}');
       sig = unb64u('${j['sig']}');
     } catch (_) {
-      throw GwError(GwError.badMessage, '签名文件格式不正确');
+      throw GwError(GwError.badMessage, tr('签名文件格式不正确'));
     }
     final v = '${j['version']}', f = '${j['file']}', h = '${j['sha256']}';
-    if (address.isEmpty) throw GwError(GwError.badMessage, '这个版本没有内置发布者地址，无法核对签名');
+    if (address.isEmpty) throw GwError(GwError.badMessage, tr('这个版本没有内置发布者地址，无法核对签名'));
     if (j['product'] != 'qcc_gateway' || !RegExp(r'^\d{1,4}\.\d{1,4}\.\d{1,4}$').hasMatch(v) || !RegExp(r'^[A-Za-z0-9._-]{1,80}$').hasMatch(f) || !RegExp(r'^[0-9a-f]{64}$').hasMatch(h)) {
-      throw GwError(GwError.badMessage, '签名文件内容无效');
+      throw GwError(GwError.badMessage, tr('签名文件内容无效'));
     }
-    if (pk.length != 2592 || sig.length != 4627 || qccAddressOf(pk) != address) throw GwError(GwError.badMessage, '安装包不是由官方发布者签名');
+    if (pk.length != 2592 || sig.length != 4627 || qccAddressOf(pk) != address) throw GwError(GwError.badMessage, tr('安装包不是由官方发布者签名'));
     final o = oqs.Signature.create('ML-DSA-87');
     try {
-      if (!o.verify(Uint8List.fromList(utf8.encode('QCC-RELEASE/1\nqcc_gateway\n$v\n$f\n$h\n')), sig, pk)) throw GwError(GwError.badMessage, '安装包签名无效');
+      if (!o.verify(Uint8List.fromList(utf8.encode('QCC-RELEASE/1\nqcc_gateway\n$v\n$f\n$h\n')), sig, pk)) throw GwError(GwError.badMessage, tr('安装包签名无效'));
     } finally {
       o.dispose();
     }
@@ -47,17 +48,17 @@ class ReleaseInfo {
     final c = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     try {
       final r = await (await c.getUrl(Uri.parse('$releaseUrl/latest/download/qcc_gateway-$arch.tar.gz.sig'))).close();
-      if (r.statusCode != 200) throw GwError(0, '取不到官方安装包信息（HTTP ${r.statusCode}）');
+      if (r.statusCode != 200) throw GwError(0, tr('取不到官方安装包信息（HTTP {0}）', [r.statusCode]));
       final b = BytesBuilder();
       await for (final x in r) {
         b.add(x);
-        if (b.length > 65536) throw GwError(0, '官方安装包信息过大');
+        if (b.length > 65536) throw GwError(0, tr('官方安装包信息过大'));
       }
       final i = verify(utf8.decode(b.takeBytes()));
-      if (i.file != 'qcc_gateway-$arch.tar.gz') throw GwError(GwError.badMessage, '签名文件与处理器不符');
+      if (i.file != 'qcc_gateway-$arch.tar.gz') throw GwError(GwError.badMessage, tr('签名文件与处理器不符'));
       return i;
     } on IOException catch (e) {
-      throw GwError(0, '连不上 GitHub：$e');
+      throw GwError(0, tr('连不上 GitHub：{0}', [e]));
     } finally {
       c.close(force: true);
     }

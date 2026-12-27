@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import '../i18n/text.dart';
+
 /// AES-256-GCM（12 字节 nonce，16 字节标签），针对大文件传输写的查表实现：
 /// pointycastle 的 GCM 太慢，撑不起文件传输。结果与标准一致（test/net_test.dart 用独立向量核对）。
 /// 一个对象对应一把密钥，密钥表只展开一次。
@@ -49,7 +51,7 @@ class AesGcm {
   int _zh = 0, _zl = 0;
 
   AesGcm(Uint8List key) {
-    if (key.length != 32) throw ArgumentError('AES-256 密钥必须是 32 字节');
+    if (key.length != 32) throw ArgumentError(tr('AES-256 密钥必须是 32 字节'));
     _rem.length;
     final kd = ByteData.sublistView(key);
     for (var i = 0; i < 8; i++) {

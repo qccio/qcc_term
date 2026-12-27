@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:liboqs/liboqs.dart' as oqs;
 
+import '../i18n/text.dart';
 import 'qssl.dart';
 
 /// 签名身份。私钥由调用方持有，签完后调用方负责擦除。
@@ -21,12 +22,12 @@ Map<String, dynamic> _parse(Uint8List b) {
   try {
     return jsonDecode(utf8.decode(b)) as Map<String, dynamic>;
   } catch (_) {
-    throw QsslProtocolError('JSON 格式错误');
+    throw QsslProtocolError(tr('JSON 格式错误'));
   }
 }
 
 GwError _errorOf(Map<String, dynamic> m) =>
-    GwError((m['error'] as num?)?.toInt() ?? 14, '${m['message'] ?? m['name'] ?? '网关拒绝'}', (m['retryAfter'] as num?)?.toInt() ?? 0);
+    GwError((m['error'] as num?)?.toInt() ?? 14, serverText('${m['message'] ?? m['name'] ?? tr('网关拒绝')}'), (m['retryAfter'] as num?)?.toInt() ?? 0, '${m['message']}');
 
 /// 连接上的一条流。
 class GwStream {
@@ -100,7 +101,7 @@ class GwStream {
         await (_credit ??= Completer<void>()).future;
       }
       if (_err != null) throw _err!;
-      if (_eofOut) throw StateError('本方向已结束');
+      if (_eofOut) throw StateError(tr('本方向已结束'));
       var n = b.length - off;
       if (n > 16384) n = 16384;
       if (n > _sendLeft) n = _sendLeft;
@@ -121,8 +122,9 @@ class GwStream {
     _done();
   }
 
-  void reset([int code = GwError.io, String message = '已取消']) {
+  void reset([int code = GwError.io, String? reason]) {
     if (_err != null) return;
+    final message = reason ?? tr('已取消');
     _fail(GwError(code, message));
     _c._send(Qssl.reset, id, _json({'error': code, 'message': message}));
   }
@@ -168,7 +170,7 @@ class GwConn {
     _beat = Timer.periodic(const Duration(seconds: 5), (_) {
       final now = _clock.elapsedMilliseconds;
       if (now - _lastRx > 60000) {
-        _close(GwError(0, '网络中断（60 秒没有收到数据）'));
+        _close(GwError(0, tr('网络中断（60 秒没有收到数据）')));
       } else if (now - (_lastTx < _lastRx ? _lastTx : _lastRx) > 20000) {
         _send(Qssl.ping, 0, Uint8List(8));
       }
@@ -184,14 +186,14 @@ class GwConn {
   }
 
   Future<GwStream> open(Map<String, Object?> req, {bool interactive = false}) async {
-    if (_closed) throw _why ?? GwError(0, '连接已断开');
+    if (_closed) throw _why ?? GwError(0, tr('连接已断开'));
     final s = GwStream._(this, _next, interactive);
     _next += 2;
     _streams[s.id] = s;
     _send(Qssl.open, s.id, _json({...req}..removeWhere((k, v) => v == null)));
     s.openedInfo = await s._opened.future.timeout(const Duration(seconds: 20), onTimeout: () {
-      s.reset(15, '对方没有响应');
-      throw GwError(0, '对方没有响应');
+      s.reset(15, tr('对方没有响应'));
+      throw GwError(0, tr('对方没有响应'));
     });
     return s;
   }
@@ -199,7 +201,7 @@ class GwConn {
   void _onOuter(int type, Uint8List body) {
     if (_closed) return;
     try {
-      if (type != Qssl.record) throw QsslProtocolError('握手后收到类型 $type 的外层帧');
+      if (type != Qssl.record) throw QsslProtocolError(tr('握手后收到类型 {0} 的外层帧', [type]));
       final f = _rx.open(body);
       _lastRx = _clock.elapsedMilliseconds;
       _handle(f);
@@ -219,14 +221,14 @@ class GwConn {
       case Qssl.opened || Qssl.reset || Qssl.data || Qssl.eof || Qssl.window || Qssl.ctrl:
         final s = _streams[f.stream];
         if (s == null) {
-          if (f.stream.isEven || f.stream >= _next) throw QsslProtocolError('流 ${f.stream} 不存在');
+          if (f.stream.isEven || f.stream >= _next) throw QsslProtocolError(tr('流 {0} 不存在', [f.stream]));
           return; // 刚结束的流上还在途的帧
         }
         switch (f.type) {
           case Qssl.data:
-            if (s._eofIn) throw QsslProtocolError('EOF 之后又收到 DATA');
+            if (s._eofIn) throw QsslProtocolError(tr('EOF 之后又收到 DATA'));
             s._recvLeft -= f.payload.length;
-            if (s._recvLeft < 0) throw QsslProtocolError('超出接收窗口');
+            if (s._recvLeft < 0) throw QsslProtocolError(tr('超出接收窗口'));
             if (f.payload.isNotEmpty) s._q.add(f.payload);
             s._notify();
           case Qssl.eof:
@@ -234,13 +236,13 @@ class GwConn {
             s._notify();
             s._done();
           case Qssl.window:
-            if (f.payload.length != 4) throw QsslProtocolError('WINDOW 长度错误');
+            if (f.payload.length != 4) throw QsslProtocolError(tr('WINDOW 长度错误'));
             final n = ByteData.sublistView(f.payload).getUint32(0);
             s._sendLeft += n;
-            if (n == 0 || s._sendLeft > Qssl.maxWindow) throw QsslProtocolError('WINDOW 数值错误');
+            if (n == 0 || s._sendLeft > Qssl.maxWindow) throw QsslProtocolError(tr('WINDOW 数值错误'));
             s._notifyCredit();
           case Qssl.ctrl:
-            if (s._ctrls.length >= 64) throw QsslProtocolError('CTRL 过多');
+            if (s._ctrls.length >= 64) throw QsslProtocolError(tr('CTRL 过多'));
             s._ctrls.add(_parse(f.payload));
             s._notify();
           case Qssl.opened:
@@ -250,14 +252,14 @@ class GwConn {
             s._fail(_errorOf(_parse(f.payload)));
         }
       default:
-        throw QsslProtocolError('未知的内层帧类型 ${f.type}');
+        throw QsslProtocolError(tr('未知的内层帧类型 {0}', [f.type]));
     }
   }
 
   void close() => _close(null);
 
   /// 模拟断线，让上层自动恢复（验证服务器确实能重新连上）。
-  void drop() => _close(GwError(0, '正在重新连接'));
+  void drop() => _close(GwError(0, tr('正在重新连接')));
 
   void _close(GwError? why) {
     if (_closed) return;
@@ -266,7 +268,7 @@ class GwConn {
     _beat?.cancel();
     _w.close();
     for (final s in _streams.values.toList()) {
-      s._fail(why ?? GwError(0, '连接已关闭'));
+      s._fail(why ?? GwError(0, tr('连接已关闭')));
     }
     _streams.clear();
     _tx.erase();
@@ -275,9 +277,31 @@ class GwConn {
   }
 }
 
-/// TCP 上的外层帧收发。
+/// 中转服务器：替本机连接另一台服务器。它只看到密文，看不到登录内容，也冒充不了目标。
+class Relay {
+  final String host, node;
+  final int port;
+  const Relay(this.host, this.port, this.node);
+
+  static final _addr = RegExp(r'^Q[1-9A-HJ-NP-Za-km-z]{33}$');
+
+  /// qccrelay://host:port/?node=…  不含秘密，可以公开发布。无效返回 null。
+  static Relay? parse(String s) {
+    final u = Uri.tryParse(s.replaceAll(RegExp(r'\s'), ''));
+    if (u == null || u.scheme != 'qccrelay' || u.host.isEmpty || !u.hasPort || u.port < 1) return null;
+    final n = u.queryParameters['node'] ?? '';
+    return _addr.hasMatch(n) ? Relay(u.host, u.port, n) : null;
+  }
+
+  @override
+  String toString() => 'qccrelay://${host.contains(':') ? '[$host]' : host}:$port/?node=$node';
+}
+
+/// 外层帧收发：走 TCP，或走中转服务器上的一条流。
 class _Wire {
-  final Socket _s;
+  late final void Function(Uint8List) _out;
+  late final void Function() _kill;
+  late final Future<void> Function() _flush;
   final Queue<(int, Uint8List)> _q = Queue();
   Completer<(int, Uint8List)>? _want;
   void Function(int, Uint8List)? _on;
@@ -286,17 +310,51 @@ class _Wire {
   int _r = 0, _n = 0;
   GwError? _end;
 
-  _Wire(this._s) {
-    _s.setOption(SocketOption.tcpNoDelay, true);
-    _s.listen(_feed, onError: (Object e) => _finish('网络中断'), onDone: () => _finish('连接被关闭'), cancelOnError: true);
-    _s.done.then((_) {}, onError: (Object e) => _finish('网络中断'));
+  _Wire(Socket s) {
+    s.setOption(SocketOption.tcpNoDelay, true);
+    _out = s.add;
+    _kill = s.destroy;
+    _flush = s.flush;
+    s.listen(_feed, onError: (Object e) => _finish(tr('网络中断')), onDone: () => _finish(tr('连接被关闭')), cancelOnError: true);
+    s.done.then((_) {}, onError: (Object e) => _finish(tr('网络中断')));
+  }
+
+  /// [relay] 是专为这条连接建立的中转连接，随它一起关闭。
+  _Wire._relayed(GwConn relay, GwStream s) {
+    var tail = Future<void>.value();
+    _out = (b) => tail = tail.then((_) => s.write(b)).catchError((Object _) => _finish(tr('中转连接中断')));
+    _kill = () {
+      s.reset();
+      relay.close();
+    };
+    _flush = () => tail;
+    unawaited(() async {
+      try {
+        for (Uint8List? d; (d = await s.read()) != null;) {
+          _feed(d!);
+        }
+        _finish(tr('连接被关闭'));
+      } on GwError catch (e) {
+        _finish(e.code == 0 ? tr('中转连接中断') : e.message);
+      }
+    }());
+  }
+
+  static Future<_Wire> through(GwConn relay, String host, int port) async {
+    try {
+      return _Wire._relayed(relay, await relay.open({'kind': 'relay', 'host': host, 'port': port}));
+    } on GwError catch (e) {
+      relay.close();
+      // 连不上目标、中转繁忙都属于可以稍后重试的网络问题
+      throw GwError(e.code == GwError.unavailable || e.code == GwError.overloaded || e.code == GwError.limit ? 0 : e.code, e.code == GwError.relayDenied ? tr('中转服务器不允许：{0}', [e.message]) : e.message, e.retryAfterMs);
+    }
   }
 
   static Future<_Wire> dial(String host, int port) async {
     try {
       return _Wire(await Socket.connect(host, port, timeout: const Duration(seconds: 10)));
     } on SocketException catch (e) {
-      throw GwError(0, '连不上服务器（${e.osError?.message ?? e.message}）');
+      throw GwError(0, tr('连不上服务器（{0}）', [e.osError?.message ?? e.message]));
     }
   }
 
@@ -313,7 +371,7 @@ class _Wire {
     _n += d.length;
     while (_end == null && _n - _r >= 5) {
       final len = ByteData.sublistView(_buf).getUint32(_r);
-      if (len < 1 || len > Qssl.maxOuter) return _fail(QsslProtocolError('外层帧长度超出范围'));
+      if (len < 1 || len > Qssl.maxOuter) return _fail(QsslProtocolError(tr('外层帧长度超出范围')));
       if (_n - _r < 4 + len) break;
       final type = _buf[_r + 4], body = Uint8List.fromList(Uint8List.sublistView(_buf, _r + 5, _r + 4 + len));
       _r += 4 + len;
@@ -325,7 +383,7 @@ class _Wire {
         _want = null;
         w.complete((type, body));
       } else {
-        if (_q.length > 8) return _fail(QsslProtocolError('握手期间收到过多数据'));
+        if (_q.length > 8) return _fail(QsslProtocolError(tr('握手期间收到过多数据')));
         _q.add((type, body));
       }
     }
@@ -337,7 +395,7 @@ class _Wire {
   void _fail(GwError e) {
     if (_end != null) return;
     _end = e;
-    _s.destroy();
+    _kill();
     final w = _want;
     _want = null;
     w?.completeError(e);
@@ -361,13 +419,13 @@ class _Wire {
   }
 
   void add(Uint8List b) {
-    if (_end == null) _s.add(b);
+    if (_end == null) _out(b);
   }
 
   void close() {
     if (_end != null) return;
-    _end = GwError(0, '连接已关闭');
-    _s.flush().then((_) => _s.destroy(), onError: (_) => _s.destroy());
+    _end = GwError(0, tr('连接已关闭'));
+    _flush().timeout(const Duration(seconds: 3)).then((_) => _kill(), onError: (_) => _kill());
   }
 }
 
@@ -380,6 +438,10 @@ class GwSession {
   final Uint8List? _rid;
   final Uint8List _secret, _th;
 
+  /// 经过的中转服务器及其会话；直接连接时为 null
+  Relay? relay;
+  GwSession? _via;
+
   GwSession._(this.conn, this.info, this.host, this.port, this.id, this._secret, this._th)
       : _rid = info['rid'] is String ? unb64u(info['rid'] as String) : null;
 
@@ -388,8 +450,24 @@ class GwSession {
   List<String> get users => [for (final u in (info['users'] as List? ?? const [])) '$u'];
 
   /// 完整登录。[me] = null 为匿名；[ttlMinutes] = 会话时长，0 = 服务器上限。
-  static Future<GwSession> login(String host, int port, String id, GwIdentity? me, {int ttlMinutes = 0, String device = ''}) =>
-      _guard(host, port, (w) async {
+  static Future<GwSession> login(String host, int port, String id, GwIdentity? me, {int ttlMinutes = 0, String device = '', Relay? relay}) async {
+    final via = relay == null ? null : await _loginRelay(relay, me, ttlMinutes, device);
+    return (await _login(host, port, id, me, ttlMinutes, device, via))
+      ..relay = relay
+      .._via = via;
+  }
+
+  static Future<GwSession> _loginRelay(Relay r, GwIdentity? me, int ttlMinutes, String device) async {
+    if (me == null) throw GwError(GwError.relayDenied, tr('使用中转需要登录证书'));
+    try {
+      return await login(r.host, r.port, r.node, me, ttlMinutes: ttlMinutes, device: device);
+    } on GwError catch (e) {
+      throw GwError(e.code == GwError.notAuthorised ? GwError.relayDenied : e.code, e.code == GwError.notAuthorised ? tr('中转服务器没有开放中转，或没有允许这张证书') : tr('中转服务器：{0}', [e.message]));
+    }
+  }
+
+  static Future<GwSession> _login(String host, int port, String id, GwIdentity? me, int ttlMinutes, String device, GwSession? via) =>
+      _guard(host, port, via, (w) async {
         w.add(Qssl.preface);
         final kem = _Kem();
         try {
@@ -397,9 +475,9 @@ class GwSession {
           w.add(Qssl.outer(Qssl.clientHello, _json({'v': Qssl.magic, 'suite': Qssl.suite, 'cr': b64u(cr), 'id': id, 'idType': 'node', 'ek': b64u(kem.ek)})));
           final j = _parse(await _expect(w, Qssl.serverHello));
           final sr = _b(j, 'sr', 32), sid = _b(j, 'sid', 16), ct = _b(j, 'ct', 1568), pk = _b(j, 'pk', 2592), sig = _b(j, 'sig', 4627);
-          if (j['addr'] != id || qccAddressOf(pk) != id) throw GwError(3, '对方不是这台服务器（身份不符）');
+          if (j['addr'] != id || qccAddressOf(pk) != id) throw GwError(3, tr('对方不是这台服务器（身份不符）'));
           final th = Qssl.transcript(cr: cr, id: id, ek: kem.ek, sr: sr, sid: sid, ct: ct, addr: id, pk: pk, isPublic: j['public'] == true, ref: '${j['ref'] ?? ''}');
-          if (!_verify(pk, Qssl.sigInput(th), sig)) throw GwError(3, '服务器签名验证失败');
+          if (!_verify(pk, Qssl.sigInput(th), sig)) throw GwError(3, tr('服务器签名验证失败'));
           final ss = kem.decapsulate(ct), s = QsslSecrets(ss, th);
           ss.fillRange(0, ss.length, 0);
           final Map<String, Object?> auth = me == null
@@ -415,11 +493,21 @@ class GwSession {
       });
 
   /// 断线恢复：不需要私钥。服务器换了地址时传入新的；对方必须证明是同一台服务器才能恢复。
-  Future<GwSession> resume([String? newHost, int? newPort]) => _resume(newHost ?? host, newPort ?? port);
+  /// [relay] = 现在的中转设置；改成别的中转需要重新登录。
+  Future<GwSession> resume([String? newHost, int? newPort, Relay? relay]) async {
+    if (relay == null) return _resume(newHost ?? host, newPort ?? port, null);
+    final old = _via;
+    if (old == null || relay.node != old.id || !old.canResume) throw GwError(GwError.sessionExpired, tr('中转设置已改变，请重新登录'));
+    // 恢复凭证用一次就换新：立即记下，这次没有连上目标时下次仍能继续
+    final via = _via = await old.resume(relay.host, relay.port);
+    return (await _resume(newHost ?? host, newPort ?? port, via))
+      ..relay = relay
+      .._via = via;
+  }
 
-  Future<GwSession> _resume(String host, int port) => _guard(host, port, (w) async {
+  Future<GwSession> _resume(String host, int port, GwSession? via) => _guard(host, port, via, (w) async {
         final rid = _rid;
-        if (rid == null) throw GwError(GwError.resumeInvalid, '这个会话不能恢复');
+        if (rid == null) throw GwError(GwError.resumeInvalid, tr('这个会话不能恢复'));
         w.add(Qssl.preface);
         final kem = _Kem();
         try {
@@ -446,23 +534,23 @@ class GwSession {
     return GwSession._(GwConn._(w, tx, rx).._start(), m, host, port, id, s.resume, th);
   }
 
-  static Future<GwSession> _guard(String host, int port, Future<GwSession> Function(_Wire) f) async {
-    final w = await _Wire.dial(host, port);
+  static Future<GwSession> _guard(String host, int port, GwSession? via, Future<GwSession> Function(_Wire) f) async {
+    final w = via == null ? await _Wire.dial(host, port) : await _Wire.through(via.conn, host, port);
     try {
-      return await f(w).timeout(const Duration(seconds: 30), onTimeout: () => throw GwError(0, '握手超时'));
+      return await f(w).timeout(const Duration(seconds: 30), onTimeout: () => throw GwError(0, tr('握手超时')));
     } on GwError {
       w.close();
       rethrow;
     } catch (e) {
       w.close();
-      throw GwError(14, '握手失败：$e');
+      throw GwError(14, tr('握手失败：{0}', [e]));
     }
   }
 
   static Future<Uint8List> _expect(_Wire w, int type) async {
     final (t, b) = await w.next();
     if (t == Qssl.error) throw _errorOf(_parse(b));
-    if (t != type) throw QsslProtocolError('期望外层帧 $type，收到 $t');
+    if (t != type) throw QsslProtocolError(tr('期望外层帧 {0}，收到 {1}', [type, t]));
     return b;
   }
 
@@ -472,7 +560,7 @@ class GwSession {
       final b = unb64u(v);
       if (b.length == len) return b;
     }
-    throw QsslProtocolError('字段 $k 无效');
+    throw QsslProtocolError(tr('字段 {0} 无效', [k]));
   }
 
   static bool _verify(Uint8List pk, Uint8List msg, Uint8List sig) {

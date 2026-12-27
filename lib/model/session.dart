@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:xterm/xterm.dart';
 
+import '../i18n/text.dart';
 import '../net/client.dart';
 import '../net/conn.dart';
 import '../net/qssl.dart';
@@ -15,7 +16,8 @@ enum LinkState { offline, connecting, online, reconnecting }
 /// 一台 VPS 的会话：两条加密连接（终端 / 文件），一次密码。断线后 10 分钟内自动恢复，不需要私钥。
 class VpsSession extends ChangeNotifier {
   final Vps vps;
-  VpsSession(this.vps);
+  final AppStore store;
+  VpsSession(this.vps, this.store);
 
   LinkState state = LinkState.offline;
   String message = '';
@@ -43,18 +45,18 @@ class VpsSession extends ChangeNotifier {
     _set(LinkState.connecting);
     GwSession? a, b;
     try {
-      final dev = Platform.localHostname;
-      a = await GwSession.login(vps.host, vps.port, vps.admin, me, ttlMinutes: ttlMinutes, device: dev);
-      b = await GwSession.login(vps.host, vps.port, vps.admin, me, ttlMinutes: ttlMinutes, device: dev);
+      final dev = Platform.localHostname, relay = _relay();
+      a = await GwSession.login(vps.host, vps.port, vps.admin, me, ttlMinutes: ttlMinutes, device: dev, relay: relay);
+      b = await GwSession.login(vps.host, vps.port, vps.admin, me, ttlMinutes: ttlMinutes, device: dev, relay: relay);
     } on GwError catch (e) {
       a?.conn.close();
-      if (g == _gen) _set(LinkState.offline, e.code == GwError.notAuthorised ? '没有权限：服务器上没有这张证书的公钥（qccgw add）' : e.message);
+      if (g == _gen) _set(LinkState.offline, e.code == GwError.notAuthorised ? tr('没有权限：服务器上没有这张证书的公钥（qccgw add）') : e.message);
       rethrow;
     }
     if (g != _gen) {
       a.conn.close();
       b.conn.close();
-      throw GwError(0, '已取消');
+      throw GwError(0, tr('已取消'));
     }
     _shell = a;
     _file = b;
@@ -70,12 +72,20 @@ class VpsSession extends ChangeNotifier {
     }
   }
 
+  Relay? _relay() {
+    try {
+      return store.relayOf(vps);
+    } on FormatException catch (e) {
+      throw GwError(14, e.message);
+    }
+  }
+
   void disconnect() {
     _gen++;
     _shell?.conn.close();
     _file?.conn.close();
     _shell = _file = null;
-    if (state != LinkState.offline) _set(LinkState.offline, '已断开');
+    if (state != LinkState.offline) _set(LinkState.offline, tr('已断开'));
   }
 
   void _watch(GwSession s, int g, void Function(GwSession) set, Future<void> Function()? after) {
@@ -86,14 +96,14 @@ class VpsSession extends ChangeNotifier {
         // 两条连接谁先收到停止通知不一定，所以在这里统一通知所有标签
         if (why.code == GwError.stopping && !t.ended && t._id != null) t._lost(why.message);
       }
-      if (why.code != 0 || !s.canResume) return _end(g, why.code == 0 ? '会话到期，请重新登录' : why.message);
+      if (why.code != 0 || !s.canResume) return _end(g, why.code == 0 ? tr('会话到期，请重新登录') : why.message);
       _set(LinkState.reconnecting, why.message);
       final t = Stopwatch()..start();
       for (var wait = 1; t.elapsed.inSeconds < 590; wait = wait < 10 ? wait * 2 : 15) {
         await Future<void>.delayed(Duration(seconds: wait));
         if (g != _gen) return;
         try {
-          final n = await s.resume(vps.host, vps.port); // 断线期间改过地址就连新的
+          final n = await s.resume(vps.host, vps.port, _relay()); // 断线期间改过地址就连新的
           if (g != _gen) return n.conn.close();
           set(n);
           _watch(n, g, set, after);
@@ -101,12 +111,12 @@ class VpsSession extends ChangeNotifier {
           await after?.call();
           return;
         } on GwError catch (e) {
-          if (e.code != 0) return _end(g, e.code == GwError.resumeInvalid ? '断开时间过长，请重新登录' : e.message);
+          if (e.code != 0) return _end(g, e.code == GwError.resumeInvalid ? tr('断开时间过长，请重新登录') : e.message);
           message = e.message;
           notifyListeners();
         }
       }
-      _end(g, '网络中断超过 10 分钟，请重新登录');
+      _end(g, tr('网络中断超过 10 分钟，请重新登录'));
     });
   }
 
@@ -160,17 +170,17 @@ class VpsSession extends ChangeNotifier {
 
   Future<void> run(String name, int total, Future<void> Function(Transfer t, RemoteFiles f) job, String user) async {
     final c = _file?.conn;
-    if (c == null) throw GwError(0, '没有连接');
+    if (c == null) throw GwError(0, tr('没有连接'));
     final t = Transfer._(name, total, this);
     transfers.insert(0, t);
     if (transfers.length > 50) transfers.removeRange(50, transfers.length);
     notifyListeners();
     try {
       await job(t, RemoteFiles(c, user));
-      t.status = '完成';
+      t.status = tr('完成');
       t.ok = true;
     } catch (e) {
-      t.status = e is FileSystemException ? '本机文件错误：${e.message}（${e.path ?? ''}）' : '$e';
+      t.status = e is FileSystemException ? tr('本机文件错误：{0}（{1}）', [e.message, e.path ?? '']) : '$e';
       t.ok = false;
     }
     notifyListeners();
@@ -256,7 +266,7 @@ class ShellTab {
     } on GwError catch (e) {
       if (e.code == GwError.unavailable && _id != null) {
         // 接回时原来的 shell 已经不在（服务器重启过，或断开超过 10 分钟）：在同一个标签里打开新的
-        _lost('原来的终端已结束，以下是新终端');
+        _lost(tr('原来的终端已结束，以下是新终端'));
         return _open(c);
       }
       if (e.code != 0) _finish(e.message);
@@ -272,7 +282,7 @@ class ShellTab {
       final c = await s.ctrl();
       s.eof();
       _exitAt = DateTime.now();
-      _finish('已退出（${c?['exit'] ?? '?'}）');
+      _finish(tr('已退出（{0}）', [c?['exit'] ?? '?']));
     } on GwError catch (e) {
       // 连接断开（0）或会话到期（8）：终端仍在网关上保留 10 分钟，等待接回
       if (!identical(_stream, s) || e.code == 0 || e.code == GwError.sessionExpired) return;
@@ -296,7 +306,7 @@ class ShellTab {
     if (!ended || at == null || DateTime.now().difference(at).inSeconds > 15) return;
     _exitAt = null;
     ended = false;
-    _lost('服务器已断开，重新登录后在这里打开新终端');
+    _lost(tr('服务器已断开，重新登录后在这里打开新终端'));
   }
 
   void _finish(String m) {

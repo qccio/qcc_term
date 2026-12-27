@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../i18n/text.dart';
 import 'conn.dart';
 import 'deploy.dart';
 import 'qssl.dart';
@@ -58,7 +59,7 @@ class GatewayUpdate {
         ? '/opt/qccgateway/current/qccgw upgrade'
         : 'T=\$(mktemp -d); if command -v curl >/dev/null; then curl -fsSL -o \$T/get.sh $get; else wget -qO \$T/get.sh $get; fi && sh \$T/get.sh; R=\$?; rm -rf \$T; exit \$R';
     final (rc, out) = await runRoot(c, "systemctl reset-failed $_unit 2>/dev/null; systemd-run --quiet --unit=$_unit --property=Type=exec /bin/sh -c '$script'");
-    if (rc != 0) throw GwError(GwError.io, out.contains('already') ? '服务器正在升级，请稍等' : '无法开始升级：$out');
+    if (rc != 0) throw GwError(GwError.io, out.contains('already') ? tr('服务器正在升级，请稍等') : tr('无法开始升级：{0}', [out]));
   }
 
   /// （状态, 最近的日志）。状态：active / inactive / failed

@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:qcc_core/qcc_core.dart';
 
+import '../i18n/text.dart';
+
 /// 一张登录证书（ML-DSA-87 密钥对）的公开部分。
 class Cert {
   final String address, nick;
@@ -11,7 +13,7 @@ class Cert {
   const Cert(this.address, this.nick, this.pub);
 
   /// 名称；没有起名时用地址结尾区分
-  String get name => nick.isEmpty ? '证书 …${address.substring(address.length - 6)}' : nick;
+  String get name => nick.isEmpty ? tr('证书 …{0}', [address.substring(address.length - 6)]) : nick;
 
   /// 文件名（不含扩展名）
   String get fileName => nick.isEmpty ? 'qcc_term' : nick;
@@ -41,7 +43,7 @@ class Vault extends ChangeNotifier {
         l = [j, ...l];
         await _write(l);
       }
-      if (!(await _read()).any((x) => x['address'] == j['address'])) throw StateError('登录证书迁移失败，旧记录仍然保留');
+      if (!(await _read()).any((x) => x['address'] == j['address'])) throw StateError(tr('登录证书迁移失败，旧记录仍然保留'));
       await _storage.delete(key: _old);
     }
     _set(l);
@@ -65,7 +67,7 @@ class Vault extends ChangeNotifier {
     await _storage.write(key: k, value: '1');
     final v = await _storage.read(key: k);
     await _storage.delete(key: k);
-    if (v != '1') throw StateError('写入后读不到内容');
+    if (v != '1') throw StateError(tr('写入后读不到内容'));
   }
 
   /// 保存证书；同一地址覆盖原来的。[address] 必须是 [mnemonic] + 登录密码派生的地址（调用方已核对）。
@@ -80,7 +82,7 @@ class Vault extends ChangeNotifier {
   /// 登录密码错误时返回 null。用完必须 wipe()。
   Future<QccKeyPair?> unlock(String address, String password) async {
     final l = await _read(), j = l.where((x) => x['address'] == address).firstOrNull;
-    if (j == null) throw StateError('本机没有这张证书');
+    if (j == null) throw StateError(tr('本机没有这张证书'));
     final k = await QccKeys.fromMnemonic('${j['mnemonic']}', password);
     if (k.address != address) {
       k.wipe();

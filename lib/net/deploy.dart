@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:pointycastle/digests/sha256.dart';
 
+import '../i18n/text.dart';
 import 'client.dart';
 import 'conn.dart';
 import 'qssl.dart';
@@ -30,14 +31,14 @@ class SshDeployer {
     required void Function(String line) log,
     void Function(int sent, int total)? progress,
   }) async {
-    if (!_host.hasMatch(host) || host.startsWith('-')) throw GwError(GwError.badMessage, 'IP 格式不正确');
+    if (!_host.hasMatch(host) || host.startsWith('-')) throw GwError(GwError.badMessage, tr('IP 格式不正确'));
     final n = keyName.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '').replaceFirst(RegExp(r'^-+'), ''), key = '${n.isEmpty ? 'qcc_term' : n}.dsapublic';
-    log('连接 ${host.contains(':') ? '[$host]' : host}:$sshPort …');
+    log(tr('连接 {0}:{1} …', [host.contains(':') ? '[$host]' : host, sshPort]));
     final SSHSocket sock;
     try {
       sock = await SSHSocket.connect(host, sshPort, timeout: const Duration(seconds: 15));
     } on SocketException catch (e) {
-      throw GwError(0, '连不上服务器的 SSH 端口 $sshPort（${e.osError?.message ?? e.message}）');
+      throw GwError(0, tr('连不上服务器的 SSH 端口 {0}（{1}）', [sshPort, e.osError?.message ?? e.message]));
     }
     var refused = false;
     final c = SSHClient(
@@ -54,33 +55,35 @@ class SshDeployer {
     unawaited(c.done.then((_) {}, onError: (_) {}));
     try {
       await c.authenticated;
-      log('已登录');
+      log(tr('已登录'));
       final dir = (await _exec(c, 'umask 077; mktemp -d /tmp/qccgw.XXXXXXXX', (_) {})).trim();
-      if (!RegExp(r'^/tmp/qccgw\.[A-Za-z0-9]{8}$').hasMatch(dir)) throw GwError(GwError.io, '无法创建临时目录：$dir');
+      if (!RegExp(r'^/tmp/qccgw\.[A-Za-z0-9]{8}$').hasMatch(dir)) throw GwError(GwError.io, tr('无法创建临时目录：{0}', [dir]));
       final m = (await _exec(c, 'uname -m', (_) {})).trim(), arch = const {'x86_64': 'x64', 'amd64': 'x64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}[m];
-      if (arch == null) throw GwError(GwError.badMessage, '不支持的处理器 $m');
+      if (arch == null) throw GwError(GwError.badMessage, tr('不支持的处理器 {0}', [m]));
       final opts = '-k $dir/$key -a $host -p $port';
       await _send(c, '$dir/$key', keyFile);
       final String install;
       if (package == null && releaseAddress.isEmpty) {
-        log('服务器正在从 GitHub 下载并安装…');
+        log(tr('服务器正在从 GitHub 下载并安装…'));
         const u = '$releaseUrl/latest/download/get.sh';
-        install = "if command -v curl >/dev/null; then curl -fsSL -o get.sh '$u'; else wget -qO get.sh '$u'; fi || { echo '下载失败，GitHub 上可能还没有发布包：$u'; false; } && sh get.sh $opts";
+        // 译文里的单引号会破坏脚本
+        final fail = tr('下载失败，GitHub 上可能还没有发布包').replaceAll("'", '’');
+        install = "if command -v curl >/dev/null; then curl -fsSL -o get.sh '$u'; else wget -qO get.sh '$u'; fi || { echo '$fail: $u'; false; } && sh get.sh $opts";
       } else {
         final String sha;
         if (package == null) {
           final i = await ReleaseInfo.latest(arch);
           sha = i.sha256;
-          log('官方版本 ${i.version}，签名有效。服务器正在下载…');
+          log(tr('官方版本 {0}，签名有效。服务器正在下载…', [i.version]));
           await _exec(c, "cd $dir && if command -v curl >/dev/null; then curl -fsSL -o p.tgz '${i.url}'; else wget -qO p.tgz '${i.url}'; fi", log);
         } else {
           final n = package.uri.pathSegments.last;
-          if (n.contains(arch == 'x64' ? 'aarch64' : 'x64')) throw GwError(GwError.badMessage, '服务器是 $arch，安装包不匹配：$n');
+          if (n.contains(arch == 'x64' ? 'aarch64' : 'x64')) throw GwError(GwError.badMessage, tr('服务器是 {0}，安装包不匹配：{1}', [arch, n]));
           final total = await package.length();
-          log('上传安装包（${(total / 1048576).toStringAsFixed(1)} MB）…');
+          log(tr('上传安装包（{0} MB）…', [(total / 1048576).toStringAsFixed(1)]));
           sha = await _upload(c, package, '$dir/p.tgz', (n) => progress?.call(n, total));
         }
-        log('核对并安装…');
+        log(tr('核对并安装…'));
         install = "echo '$sha  p.tgz' | sha256sum -c --quiet && tar xzf p.tgz && cd qcc_gateway* && sh install.sh $opts";
       }
       ServerLink? r;
@@ -91,12 +94,12 @@ class SshDeployer {
           log(l);
         }
       });
-      if (r == null) throw GwError(GwError.io, '安装脚本没有返回服务器身份');
+      if (r == null) throw GwError(GwError.io, tr('安装脚本没有返回服务器身份'));
       return ServerLink(host, r!.port, r!.admin, r!.node);
     } on SSHError catch (e) {
-      if (refused) throw GwError(0, '已取消：没有信任这台服务器的指纹');
-      if (e is SSHAuthFailError) throw GwError(GwError.notAuthorised, 'SSH 登录失败：密码不正确，或服务器不允许 root 用密码登录');
-      throw GwError(0, 'SSH 错误：${e is SSHMessageError ? (e as SSHMessageError).message : e}');
+      if (refused) throw GwError(0, tr('已取消：没有信任这台服务器的指纹'));
+      if (e is SSHAuthFailError) throw GwError(GwError.notAuthorised, tr('SSH 登录失败：密码不正确，或服务器不允许 root 用密码登录'));
+      throw GwError(0, tr('SSH 错误：{0}', [e is SSHMessageError ? (e as SSHMessageError).message : e]));
     } finally {
       c.close();
     }
@@ -115,7 +118,7 @@ class SshDeployer {
     });
     await Future.wait([pump(s.stdout, true), pump(s.stderr, false)]);
     await s.done;
-    if (s.exitCode != 0) throw GwError(GwError.io, last.isEmpty ? '命令执行失败（${s.exitCode}）' : last);
+    if (s.exitCode != 0) throw GwError(GwError.io, last.isEmpty ? tr('命令执行失败（{0}）', [s.exitCode]) : last);
     return out.toString();
   }
 
@@ -124,7 +127,7 @@ class SshDeployer {
     s.stdin.add(Uint8List.fromList(utf8.encode(text)));
     await s.stdin.close();
     await s.done;
-    if (s.exitCode != 0) throw GwError(GwError.io, '写入 $to 失败');
+    if (s.exitCode != 0) throw GwError(GwError.io, tr('写入 {0} 失败', [to]));
   }
 
   static Future<String> _upload(SSHClient c, File f, String to, void Function(int) on) async {
@@ -140,7 +143,7 @@ class SshDeployer {
     );
     await s.stdin.close();
     await s.done;
-    if (s.exitCode != 0) throw GwError(GwError.io, '上传失败（磁盘空间不足？）');
+    if (s.exitCode != 0) throw GwError(GwError.io, tr('上传失败（磁盘空间不足？）'));
     final h = Uint8List(32);
     d.doFinal(h, 0);
     return hexOf(h);
@@ -163,7 +166,7 @@ Future<(int, String)> runRoot(GwConn conn, String cmd, {Duration timeout = const
   try {
     await s.write(Uint8List.fromList(utf8.encode(" stty -echo; printf 'QCC_%s\\n' BEGIN; { $cmd; } 2>&1; printf 'QCC_%s_%s\\n' END \$?; exit\n")));
     while (!end.hasMatch(b.toString())) {
-      final d = await s.read().timeout(timeout, onTimeout: () => throw GwError(0, '服务器没有响应'));
+      final d = await s.read().timeout(timeout, onTimeout: () => throw GwError(0, tr('服务器没有响应')));
       if (d == null) break;
       b.write(utf8.decode(d, allowMalformed: true));
     }
@@ -171,7 +174,7 @@ Future<(int, String)> runRoot(GwConn conn, String cmd, {Duration timeout = const
     s.eof();
   }
   final m = end.firstMatch(b.toString());
-  if (m == null) throw GwError(GwError.io, '命令没有返回结果');
+  if (m == null) throw GwError(GwError.io, tr('命令没有返回结果'));
   return (int.parse(m.group(2)!), m.group(1)!.replaceAll('\r', '').trim());
 }
 
@@ -202,12 +205,12 @@ String newPassword() {
 
 /// 通过 QCC-SSL 终端更换 Linux 用户的密码。密码经关闭回显的标准输入送入，不出现在命令行与历史记录里。
 Future<void> changePassword(GwConn conn, String user, String password, {String via = 'chpasswd'}) async {
-  if (!RegExp(r'^[a-z_][a-z0-9_-]{0,31}$').hasMatch(user) || password.contains(RegExp(r'[\r\n]'))) throw ArgumentError('参数无效');
+  if (!RegExp(r'^[a-z_][a-z0-9_-]{0,31}$').hasMatch(user) || password.contains(RegExp(r'[\r\n]'))) throw ArgumentError(tr('参数无效'));
   final s = await conn.open({'kind': 'shell', 'user': user == 'root' ? null : 'root', 'cols': 200, 'rows': 24}, interactive: true);
   Future<String> until(RegExp want) async {
     final b = StringBuffer();
     while (!want.hasMatch(b.toString())) {
-      final d = await s.read().timeout(const Duration(seconds: 20), onTimeout: () => throw GwError(0, '服务器没有响应'));
+      final d = await s.read().timeout(const Duration(seconds: 20), onTimeout: () => throw GwError(0, tr('服务器没有响应')));
       if (d == null) break;
       b.write(utf8.decode(d, allowMalformed: true));
     }
@@ -221,9 +224,9 @@ Future<void> changePassword(GwConn conn, String user, String password, {String v
         utf8.encode(" stty -echo; printf 'QCC_%s\\n' READY; IFS= read -r P; printf '$user:%s\\n' \"\$P\" | $via && printf 'QCC_%s\\n' DONE || printf 'QCC_%s\\n' FAIL; unset P; stty echo; exit\n"),
       ),
     );
-    if (await until(RegExp('QCC_READY')) == '') throw GwError(GwError.io, '终端没有就绪');
+    if (await until(RegExp('QCC_READY')) == '') throw GwError(GwError.io, tr('终端没有就绪'));
     await s.write(Uint8List.fromList(utf8.encode('$password\n')));
-    if (await until(RegExp('QCC_(DONE|FAIL)')) != 'QCC_DONE') throw GwError(GwError.io, '更换密码失败，原密码仍然有效');
+    if (await until(RegExp('QCC_(DONE|FAIL)')) != 'QCC_DONE') throw GwError(GwError.io, tr('更换密码失败，原密码仍然有效'));
   } finally {
     s.eof();
   }

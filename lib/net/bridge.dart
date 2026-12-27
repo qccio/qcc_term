@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../i18n/text.dart';
 import 'conn.dart';
 import 'qssl.dart';
 
@@ -13,13 +14,14 @@ class LocalBridge {
   final int gatewayPort;
   final bool http;
   final GwIdentity? me;
+  final Relay? relay;
   final ServerSocket _srv;
   GwSession? _s;
   Future<GwSession>? _opening;
   bool closed = false;
   int connections = 0, bytes = 0;
 
-  LocalBridge._(this._srv, this.host, this.gatewayPort, this.nodeId, this.target, this.http, this.me) {
+  LocalBridge._(this._srv, this.host, this.gatewayPort, this.nodeId, this.target, this.http, this.me, this.relay) {
     _srv.listen(_serve, onError: (_) {});
   }
 
@@ -27,16 +29,16 @@ class LocalBridge {
   String get address => http ? 'http://127.0.0.1:$port/' : '127.0.0.1:$port';
 
   /// [me] = null 为匿名，只能访问公开目标。连接失败抛 [GwError]。
-  static Future<LocalBridge> open({required String host, required int gatewayPort, required String nodeId, required String target, required bool http, GwIdentity? me, int localPort = 0}) async {
-    final s = await GwSession.login(host, gatewayPort, nodeId, me);
+  static Future<LocalBridge> open({required String host, required int gatewayPort, required String nodeId, required String target, required bool http, GwIdentity? me, Relay? relay, int localPort = 0}) async {
+    final s = await GwSession.login(host, gatewayPort, nodeId, me, relay: relay);
     final ServerSocket srv;
     try {
       srv = await ServerSocket.bind(InternetAddress.loopbackIPv4, localPort);
     } on SocketException catch (e) {
       s.conn.close();
-      throw GwError(GwError.io, '本机端口打不开：${e.osError?.message ?? e.message}');
+      throw GwError(GwError.io, tr('本机端口打不开：{0}', [e.osError?.message ?? e.message]));
     }
-    return LocalBridge._(srv, host, gatewayPort, nodeId, target, http, me).._s = s;
+    return LocalBridge._(srv, host, gatewayPort, nodeId, target, http, me, relay).._s = s;
   }
 
   /// 断线后自动重连。需要证书的目标靠会话恢复，不再需要私钥；恢复不了就停止。
@@ -47,12 +49,12 @@ class LocalBridge {
       try {
         if (s != null && s.canResume) {
           try {
-            return _s = await s.resume();
+            return _s = await s.resume(null, null, relay);
           } on GwError catch (_) {
             if (me != null) rethrow;
           }
         }
-        if (me != null) throw GwError(GwError.sessionExpired, '会话已结束，请重新打开');
+        if (me != null) throw GwError(GwError.sessionExpired, tr('会话已结束，请重新打开'));
         return _s = await GwSession.login(host, gatewayPort, nodeId, null);
       } finally {
         _opening = null;
@@ -64,9 +66,9 @@ class LocalBridge {
   String? _reject(String head) {
     String? h(String n) => RegExp('^$n:[ \\t]*(.*?)[ \\t]*\$', multiLine: true, caseSensitive: false).firstMatch(head)?.group(1);
     final self = {'127.0.0.1:$port', 'localhost:$port'}, origin = h('origin');
-    if (!self.contains(h('host')?.toLowerCase())) return '请使用本机地址打开';
-    if (origin != null && !self.any((x) => origin == 'http://$x')) return '拒绝来自其他网页的请求';
-    if (h('sec-fetch-site') == 'cross-site' && h('sec-fetch-mode') != 'navigate') return '拒绝来自其他网页的请求';
+    if (!self.contains(h('host')?.toLowerCase())) return tr('请使用本机地址打开');
+    if (origin != null && !self.any((x) => origin == 'http://$x')) return tr('拒绝来自其他网页的请求');
+    if (h('sec-fetch-site') == 'cross-site' && h('sec-fetch-mode') != 'navigate') return tr('拒绝来自其他网页的请求');
     return null;
   }
 
@@ -110,7 +112,7 @@ class LocalBridge {
       c.destroy();
     } catch (e) {
       s?.reset();
-      if (http && s == null) await _page(c, '502 Bad Gateway', '无法经 QCC-SSL 连接：$e');
+      if (http && s == null) await _page(c, '502 Bad Gateway', tr('无法经 QCC-SSL 连接：{0}', [e]));
       c.destroy();
     }
   }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../i18n/text.dart';
 import 'gcm.dart';
 import 'sha3.dart';
 
@@ -9,11 +10,14 @@ import 'sha3.dart';
 
 /// 网关返回的错误。code 见规范 6.1；19 = 本机读写错误，0 = 网络中断。
 class GwError implements Exception {
-  static const badMessage = 5, notAuthorised = 4, sessionExpired = 8, overloaded = 11, permission = 13, limit = 15, revoked = 16, unavailable = 17, resumeInvalid = 18, io = 19, stopping = 20;
+  static const badMessage = 5, relayDenied = 12, tooOld = 101, notAuthorised = 4, sessionExpired = 8, overloaded = 11, permission = 13, limit = 15, revoked = 16, unavailable = 17, resumeInvalid = 18, io = 19, stopping = 20;
   final int code;
   final String message;
   final int retryAfterMs;
-  GwError(this.code, this.message, [this.retryAfterMs = 0]);
+  
+  /// 网关返回的原文（中文），用来识别具体原因；[message] 已经是界面语言
+  final String raw;
+  GwError(this.code, this.message, [this.retryAfterMs = 0, this.raw = '']);
   @override
   String toString() => message;
 }
@@ -26,7 +30,7 @@ class QsslProtocolError extends GwError {
 Uint8List ascii8(String s) => Uint8List.fromList(ascii.encode(s));
 String b64u(List<int> b) => base64Url.encode(b).replaceAll('=', '');
 Uint8List unb64u(String s) {
-  if (s.contains('=')) throw const FormatException('base64url 不应带填充');
+  if (s.contains('=')) throw FormatException(tr('base64url 不应带填充'));
   return base64Url.decode(base64Url.normalize(s));
 }
 
@@ -188,7 +192,7 @@ class QsslDirection {
 
   /// 直接返回可发送的外层帧（长度 ‖ RECORD ‖ 记录）。
   Uint8List seal(int type, int stream, Uint8List payload, {int pad = 0, Uint8List? cf}) {
-    if ((cf != null) != (seq == 0)) throw StateError('Finished 必须且只能在 seq 0');
+    if ((cf != null) != (seq == 0)) throw StateError(tr('Finished 必须且只能在 seq 0'));
     final c = cf?.length ?? 0, n = 7 + payload.length + pad, body = 1 + _head + c + n + 16;
     final o = Uint8List(4 + body), d = ByteData.sublistView(o);
     d.setUint32(0, body);
@@ -208,27 +212,27 @@ class QsslDirection {
   }
 
   QsslFrame open(Uint8List w, {Uint8List? expectCf}) {
-    if (w.length < _head + 16) throw QsslProtocolError('记录过短');
-    if (!equalBytes(Uint8List.sublistView(w, 0, 16), _sid)) throw QsslProtocolError('sid 不符');
+    if (w.length < _head + 16) throw QsslProtocolError(tr('记录过短'));
+    if (!equalBytes(Uint8List.sublistView(w, 0, 16), _sid)) throw QsslProtocolError(tr('sid 不符'));
     final d = ByteData.sublistView(w), flags = w[24];
-    if (d.getInt64(16) != seq) throw QsslProtocolError('记录顺序错误');
-    if (flags != (seq == 0 ? 1 : 0)) throw QsslProtocolError('Finished 必须且只能在 seq 0');
+    if (d.getInt64(16) != seq) throw QsslProtocolError(tr('记录顺序错误'));
+    if (flags != (seq == 0 ? 1 : 0)) throw QsslProtocolError(tr('Finished 必须且只能在 seq 0'));
     var p = _head;
     if (flags == 1) {
-      if (w.length < p + 32 + 16 || expectCf == null || !equalBytes(Uint8List.sublistView(w, p, p + 32), expectCf)) throw QsslProtocolError('Finished 校验失败');
+      if (w.length < p + 32 + 16 || expectCf == null || !equalBytes(Uint8List.sublistView(w, p, p + 32), expectCf)) throw QsslProtocolError(tr('Finished 校验失败'));
       p += 32;
     }
-    if (_records >= 1 << 20 || _bytes >= 1 << 30) throw QsslProtocolError('对方超过单把密钥上限仍未换钥');
+    if (_records >= 1 << 20 || _bytes >= 1 << 30) throw QsslProtocolError(tr('对方超过单把密钥上限仍未换钥'));
     final x = _gcm.open(_nonce(), _aad(flags), w, p, w.length);
-    if (x == null) throw QsslProtocolError('解密失败');
-    if (x.length < 7) throw QsslProtocolError('内层帧过短');
+    if (x == null) throw QsslProtocolError(tr('解密失败'));
+    if (x.length < 7) throw QsslProtocolError(tr('内层帧过短'));
     final xd = ByteData.sublistView(x), type = x[0], pad = xd.getUint16(5), n = x.length - 7 - pad;
-    if (n < 0 || n > (type == Qssl.data ? Qssl.maxData : Qssl.maxJson)) throw QsslProtocolError('内层帧长度错误');
+    if (n < 0 || n > (type == Qssl.data ? Qssl.maxData : Qssl.maxJson)) throw QsslProtocolError(tr('内层帧长度错误'));
     for (var i = x.length - pad; i < x.length; i++) {
-      if (x[i] != 0) throw QsslProtocolError('填充必须全为 0');
+      if (x[i] != 0) throw QsslProtocolError(tr('填充必须全为 0'));
     }
     final f = QsslFrame(type, xd.getUint32(1), Uint8List.sublistView(x, 7, 7 + n));
-    if (type == Qssl.rekey && (f.stream != 0 || n != 0)) throw QsslProtocolError('REKEY 帧格式错误');
+    if (type == Qssl.rekey && (f.stream != 0 || n != 0)) throw QsslProtocolError(tr('REKEY 帧格式错误'));
     _advance(type, x.length);
     return f;
   }

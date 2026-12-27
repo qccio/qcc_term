@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../i18n/i18n.dart';
 import '../model/session.dart';
 import '../net/client.dart';
 import '../net/qssl.dart';
@@ -101,7 +102,7 @@ class _FilesPanelState extends State<FilesPanel> {
     final dir = _dir;
     String base(FileSystemEntity e) => e.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
     final names = {for (final f in _files) f.name}, clash = [for (final e in items) if (names.contains(base(e))) base(e)];
-    if (clash.isNotEmpty && !await confirm(context, '覆盖同名文件？', '${clash.join('\n')}\n\n目录会合并，其中的同名文件会被覆盖。', action: '覆盖')) return;
+    if (clash.isNotEmpty && !await confirm(context, tr('覆盖同名文件？'), tr('{0}\n\n目录会合并，其中的同名文件会被覆盖。', [clash.join('\n')]), action: tr('覆盖'))) return;
     for (final e in items) {
       final remote = dir == '/' ? '/${base(e)}' : '$dir/${base(e)}';
       if (e is File) {
@@ -125,7 +126,7 @@ class _FilesPanelState extends State<FilesPanel> {
           await mk(remote);
           final root = e.absolute.path.replaceAll(RegExp(r'[/\\]+$'), '');
           for (final x in all) {
-            if (t.cancelled) throw GwError(GwError.io, '已取消');
+            if (t.cancelled) throw GwError(GwError.io, tr('已取消'));
             final rel = x.absolute.path.substring(root.length).replaceAll(Platform.pathSeparator, '/');
             if (x is Directory) {
               await mk('$remote$rel');
@@ -142,10 +143,10 @@ class _FilesPanelState extends State<FilesPanel> {
   // ── 下载 ──
 
   Future<void> _download(List<RemoteFile> items) async {
-    final dir = _dir, to = await getDirectoryPath(confirmButtonText: '下载到这里');
+    final dir = _dir, to = await getDirectoryPath(confirmButtonText: tr('下载到这里'));
     if (to == null || !mounted) return;
     final clash = [for (final f in items) if (FileSystemEntity.typeSync('$to/${f.localName}') != FileSystemEntityType.notFound) f.localName];
-    if (clash.isNotEmpty && !await confirm(context, '覆盖本机同名文件？', '${clash.join('\n')}\n\n目录会合并，其中的同名文件会被覆盖。', action: '覆盖')) return;
+    if (clash.isNotEmpty && !await confirm(context, tr('覆盖本机同名文件？'), tr('{0}\n\n目录会合并，其中的同名文件会被覆盖。', [clash.join('\n')]), action: tr('覆盖'))) return;
     for (final f in items) {
       final remote = dir == '/' ? '/${f.name}' : '$dir/${f.name}';
       if (!f.isDir) {
@@ -157,12 +158,12 @@ class _FilesPanelState extends State<FilesPanel> {
   }
 
   Future<void> _fetchDir(Transfer t, RemoteFiles r, String remote, String local, int depth) async {
-    if (depth > 64) throw GwError(GwError.io, '目录层级过深');
+    if (depth > 64) throw GwError(GwError.io, tr('目录层级过深'));
     await Directory(local).create(recursive: true);
     final (_, list) = await r.list(remote);
     t.total += list.where((f) => f.type == 'f').fold(0, (n, f) => n + f.size);
     for (final f in list) {
-      if (t.cancelled) throw GwError(GwError.io, '已取消');
+      if (t.cancelled) throw GwError(GwError.io, tr('已取消'));
       if (f.isDir) {
         await _fetchDir(t, r, '$remote/${f.name}', '$local/${f.localName}', depth + 1);
       } else if (f.type == 'f') {
@@ -174,19 +175,19 @@ class _FilesPanelState extends State<FilesPanel> {
   // ── 其他 ──
 
   Future<void> _mkdir() async {
-    final n = await askText(context, '新建目录', label: '目录名');
+    final n = await askText(context, tr('新建目录'), label: tr('目录名'));
     if (n != null) await _do((f) => f.mkdir(_join(n)));
   }
 
   Future<void> _rename(RemoteFile f) async {
-    final n = await askText(context, '改名', initial: f.name, label: '新名称');
+    final n = await askText(context, tr('改名'), initial: f.name, label: tr('新名称'));
     if (n != null && n != f.name) await _do((r) => r.rename(_join(f.name), _join(n)));
   }
 
   Future<void> _delete(List<RemoteFile> items) async {
     final dirs = items.any((f) => f.isDir);
-    if (!await confirm(context, '从服务器删除 ${items.length} 项？', '${items.take(20).map((f) => _join(f.name)).join('\n')}${items.length > 20 ? '\n…' : ''}\n\n${dirs ? '目录会连同里面的全部内容一起删除。' : ''}删除后无法恢复。',
-        action: '删除', danger: true)) {
+    if (!await confirm(context, tr('从服务器删除 {0} 项？', [items.length]), tr('{0}{1}\n\n{2}删除后无法恢复。', [items.take(20).map((f) => _join(f.name)).join('\n'), items.length > 20 ? '\n…' : '', dirs ? tr('目录会连同里面的全部内容一起删除。') : '']),
+        action: tr('删除'), danger: true)) {
       return;
     }
     await _do((r) async {
@@ -201,11 +202,11 @@ class _FilesPanelState extends State<FilesPanel> {
     final items = [for (final x in _files) if (_sel.contains(x.name)) x];
     final box = Overlay.of(context).context.findRenderObject()! as RenderBox;
     final a = await showMenu<String>(context: context, position: RelativeRect.fromRect(d.globalPosition & Size.zero, Offset.zero & box.size), items: [
-      if (items.length == 1 && f.opensAsDir) const PopupMenuItem(value: 'open', child: Text('打开')),
-      const PopupMenuItem(value: 'get', child: Text('下载…')),
-      if (items.length == 1) const PopupMenuItem(value: 'ren', child: Text('改名…')),
+      if (items.length == 1 && f.opensAsDir) PopupMenuItem(value: 'open', child: Text(tr('打开'))),
+      PopupMenuItem(value: 'get', child: Text(tr('下载…'))),
+      if (items.length == 1) PopupMenuItem(value: 'ren', child: Text(tr('改名…'))),
       const PopupMenuDivider(),
-      const PopupMenuItem(value: 'del', child: Text('删除…')),
+      PopupMenuItem(value: 'del', child: Text(tr('删除…'))),
     ]);
     if (!mounted) return;
     switch (a) {
@@ -248,16 +249,16 @@ class _FilesPanelState extends State<FilesPanel> {
           padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
           child: TextField(controller: _path, enabled: on, style: const TextStyle(fontSize: 13), decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()), onSubmitted: (v) => _load(v.trim()))),
       Row(children: [
-        btn(Icons.arrow_upward, '上一级', () {
+        btn(Icons.arrow_upward, tr('上一级'), () {
           final i = _dir.lastIndexOf('/');
           _load(i <= 0 ? '/' : _dir.substring(0, i));
         }),
-        btn(Icons.refresh, '刷新', () => _load(_dir)),
-        btn(Icons.create_new_folder_outlined, '新建目录', _mkdir),
-        btn(Icons.upload_file, '上传文件', _uploadFiles),
-        btn(Icons.drive_folder_upload, '上传目录', _uploadDir),
+        btn(Icons.refresh, tr('刷新'), () => _load(_dir)),
+        btn(Icons.create_new_folder_outlined, tr('新建目录'), _mkdir),
+        btn(Icons.upload_file, tr('上传文件'), _uploadFiles),
+        btn(Icons.drive_folder_upload, tr('上传目录'), _uploadDir),
         const Spacer(),
-        btn(_hidden ? Icons.visibility : Icons.visibility_off, _hidden ? '隐藏以 . 开头的文件' : '显示以 . 开头的文件', () => setState(() => _hidden = !_hidden)),
+        btn(_hidden ? Icons.visibility : Icons.visibility_off, _hidden ? tr('隐藏以 . 开头的文件') : tr('显示以 . 开头的文件'), () => setState(() => _hidden = !_hidden)),
       ]),
       SizedBox(height: 2, child: _loading ? const LinearProgressIndicator() : null),
       if (_err != null) Padding(padding: const EdgeInsets.all(8), child: Text(_err!, style: TextStyle(color: cs.error, fontSize: 12))),
@@ -299,7 +300,7 @@ class _FilesPanelState extends State<FilesPanel> {
                         Text(t.status, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: t.ok == false ? cs.error : cs.onSurfaceVariant)),
                         if (t.ok == null) LinearProgressIndicator(value: t.total > 0 ? (t.done / t.total).clamp(0, 1).toDouble() : null),
                       ])),
-                      if (t.ok == null) IconButton(icon: const Icon(Icons.close, size: 16), tooltip: '取消', onPressed: () => t.cancelled = true),
+                      if (t.ok == null) IconButton(icon: const Icon(Icons.close, size: 16), tooltip: tr('取消'), onPressed: () => t.cancelled = true),
                     ])),
             ])),
     ]);

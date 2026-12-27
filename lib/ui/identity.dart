@@ -7,10 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:qcc_core/qcc_core.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../i18n/i18n.dart';
 import '../model/vault.dart';
 import 'dialogs.dart';
 
-const noFileAccess = '保存窗口没有打开：应用缺少文件访问权限。请检查 macos/Runner 下两个 .entitlements 里的 files.user-selected.read-write，然后完全退出并重新编译。';
+String get noFileAccess => tr('保存窗口没有打开：应用缺少文件访问权限。请检查 macos/Runner 下两个 .entitlements 里的 files.user-selected.read-write，然后完全退出并重新编译。');
 
 /// 新建或恢复一张证书，返回它的地址；取消返回 null。
 Future<String?> createCert(BuildContext context, Vault vault) => Navigator.of(context).push(MaterialPageRoute<String>(builder: (_) => IdentityPage(vault)));
@@ -24,17 +25,17 @@ Future<String?> pickCert(BuildContext context, Vault vault, String title, {Strin
             for (final x in vault.certs)
               SimpleDialogOption(
                   onPressed: x.address == current ? null : () => Navigator.pop(c, x.address),
-                  child: ListTile(leading: const Icon(Icons.badge_outlined), title: Text(x.address == current ? '${x.name}（正在使用）' : x.name), subtitle: Text(x.address, style: const TextStyle(fontSize: 12)))),
+                  child: ListTile(leading: const Icon(Icons.badge_outlined), title: Text(x.address == current ? tr('{0}（正在使用）', [x.name]) : x.name), subtitle: Text(x.address, style: const TextStyle(fontSize: 12)))),
             SimpleDialogOption(
                 onPressed: () => Navigator.pop(c, ''),
-                child: const ListTile(leading: Icon(Icons.add), title: Text('新建或恢复证书…'), subtitle: Text('每台服务器单独一张，一张泄露不影响其他服务器', style: TextStyle(fontSize: 12)))),
+                child: ListTile(leading: Icon(Icons.add), title: Text(tr('新建或恢复证书…')), subtitle: Text(tr('每台服务器单独一张，一张泄露不影响其他服务器'), style: TextStyle(fontSize: 12)))),
           ]));
   return r == '' && context.mounted ? createCert(context, vault) : r;
 }
 
 /// 公钥文件内容。最早版本的证书没有记录公钥，需要输入一次密码。
 Future<String?> publicKeyOf(BuildContext context, Vault vault, String cert) async {
-  if (vault.publicKeyFile(cert) == null) (await askUnlock(context, vault, cert, '取得公钥'))?.wipe();
+  if (vault.publicKeyFile(cert) == null) (await askUnlock(context, vault, cert, tr('取得公钥')))?.wipe();
   return vault.publicKeyFile(cert);
 }
 
@@ -46,9 +47,9 @@ Future<void> exportPublicKey(BuildContext context, Vault vault, String cert) asy
     final to = await getSaveLocation(suggestedName: QccAddress.fileName(vault.of(cert)!.fileName, cert, ext: 'dsapublic'));
     if (to == null) return;
     await File(to.path).writeAsString(text, flush: true);
-    if (context.mounted) toast(context, '公钥文件已保存。上传到服务器后执行：qccgw add 文件名');
+    if (context.mounted) toast(context, tr('公钥文件已保存。上传到服务器后执行：qccgw add 文件名'));
   } catch (e) {
-    if (context.mounted) toast(context, '保存失败：$e');
+    if (context.mounted) toast(context, tr('保存失败：{0}', [e]));
   }
 }
 
@@ -66,18 +67,18 @@ class IdentityPage extends StatelessWidget {
       await vault.check();
       return true;
     } catch (e) {
-      if (context.mounted) await confirm(context, '系统钥匙串不可用', '请检查 macos/Runner 下两个 .entitlements 里的 keychain-access-groups，并在 Xcode 选择开发团队，然后重新编译。\n\n$e', action: '知道了');
+      if (context.mounted) await confirm(context, tr('系统钥匙串不可用'), tr('请检查 macos/Runner 下两个 .entitlements 里的 keychain-access-groups，并在 Xcode 选择开发团队，然后重新编译。\n\n{0}', [e]), action: tr('知道了'));
       return false;
     }
   }
 
   Future<void> _create(BuildContext context) async {
     if (!await _ready(context) || !context.mounted) return;
-    final pass = await QccDialogs.loginPassword(context, setMode: true, hint: '${QccPassword.loginRuleText}。它能登录使用这张证书的服务器，建议 12 位以上。密码不保存在任何地方，忘记后无法找回。');
+    final pass = await QccDialogs.loginPassword(context, setMode: true, hint: tr('{0}。它能登录使用这张证书的服务器，建议 12 位以上。密码不保存在任何地方，忘记后无法找回。', [QccPassword.loginRuleText]));
     if (pass == null || !context.mounted) return;
     var mnemonic = QccKeys.generateMnemonic();
     try {
-      final (address, pub) = await QccDialogs.progress(context, '正在生成密钥…', () => _derive(mnemonic, pass));
+      final (address, pub) = await QccDialogs.progress(context, tr('正在生成密钥…'), () => _derive(mnemonic, pass));
       while (context.mounted) {
         final r = await _backup(context, mnemonic: mnemonic, address: address, password: pass);
         if (r != null) {
@@ -86,10 +87,10 @@ class IdentityPage extends StatelessWidget {
           return;
         }
         if (!context.mounted) return;
-        if (!await confirm(context, '还没有保存备份', '没有备份，这台电脑损坏或重装后就无法再登录服务器。保存后才会创建证书。', action: '继续备份')) return;
+        if (!await confirm(context, tr('还没有保存备份'), tr('没有备份，这台电脑损坏或重装后就无法再登录服务器。保存后才会创建证书。'), action: tr('继续备份'))) return;
       }
     } catch (e) {
-      if (context.mounted) toast(context, '创建失败：$e');
+      if (context.mounted) toast(context, tr('创建失败：{0}', [e]));
     } finally {
       mnemonic = '';
     }
@@ -104,14 +105,14 @@ class IdentityPage extends StatelessWidget {
   Future<void> _restore(BuildContext context) async {
     if (!await _ready(context) || !context.mounted) return;
     final t = Stopwatch()..start();
-    final f = await openFile(acceptedTypeGroups: const [XTypeGroup(label: '登录文件或二维码图片')], confirmButtonText: '恢复');
+    final f = await openFile(acceptedTypeGroups: [XTypeGroup(label: tr('登录文件或二维码图片'))], confirmButtonText: tr('恢复'));
     if (f == null) {
-      if (t.elapsedMilliseconds < 400 && context.mounted) toast(context, noFileAccess.replaceFirst('保存', '选择文件'));
+      if (t.elapsedMilliseconds < 400 && context.mounted) toast(context, noFileAccess.replaceFirst(tr('保存'), tr('选择文件')));
       return;
     }
     final raw = await QccBackupReader.fromBytes(await f.readAsBytes(), path: f.path);
     if (!context.mounted) return;
-    if (raw == null) return toast(context, '没有找到备份内容。请选择 .qccbak 登录文件，或清晰完整的二维码图片');
+    if (raw == null) return toast(context, tr('没有找到备份内容。请选择 .qccbak 登录文件，或清晰完整的二维码图片'));
     var pub = '';
     final r = await QccDialogs.importBackup(context, raw, derive: (m, p) async {
       final (a, k) = await _derive(m, p);
@@ -123,7 +124,7 @@ class IdentityPage extends StatelessWidget {
       await vault.save(mnemonic: r.backup.mnemonic, address: r.address, publicKeyHex: pub, nick: r.backup.nick);
       if (context.mounted) Navigator.pop(context, r.address);
     } catch (e) {
-      if (context.mounted) toast(context, '保存失败：$e');
+      if (context.mounted) toast(context, tr('保存失败：{0}', [e]));
     } finally {
       r.backup.wipe();
     }
@@ -152,15 +153,15 @@ class IdentityPage extends StatelessWidget {
             child: SizedBox(
                 width: 600,
                 child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('登录证书', style: t.headlineSmall),
+                  Text(tr('登录证书'), style: t.headlineSmall),
                   const SizedBox(height: 8),
-                  const Text('可以多台服务器共用一张，也可以每台单独一张。不要与存放资产的钱包共用。'),
+                  Text(tr('可以多台服务器共用一张，也可以每台单独一张。不要与存放资产的钱包共用。')),
                   const SizedBox(height: 20),
                   IntrinsicHeight(
                       child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                    card(Icons.add_moderator_outlined, '新建证书', '设置密码，然后把加密的登录文件或二维码保存到 U 盘等安全的地方。', () => _create(context)),
+                    card(Icons.add_moderator_outlined, tr('新建证书'), tr('设置密码，然后把加密的登录文件或二维码保存到 U 盘等安全的地方。'), () => _create(context)),
                     const SizedBox(width: 16),
-                    card(Icons.settings_backup_restore, '恢复证书', '选择登录文件或二维码图片，输入登录密码和文件密码。', () => _restore(context)),
+                    card(Icons.settings_backup_restore, tr('恢复证书'), tr('选择登录文件或二维码图片，输入登录密码和文件密码。'), () => _restore(context)),
                   ])),
                 ]))));
   }
@@ -168,19 +169,19 @@ class IdentityPage extends StatelessWidget {
 
 /// 设置里再次导出：先用登录密码解锁。
 Future<void> exportLoginFile(BuildContext context, Vault vault, String cert) async {
-  final pass = await QccDialogs.loginPassword(context, hint: '导出前确认是你本人');
+  final pass = await QccDialogs.loginPassword(context, hint: tr('导出前确认是你本人'));
   if (pass == null || !context.mounted) return;
   try {
-    final k = await QccDialogs.progress(context, '正在核对密码…', () => vault.unlock(cert, pass));
+    final k = await QccDialogs.progress(context, tr('正在核对密码…'), () => vault.unlock(cert, pass));
     if (!context.mounted) return k?.wipe();
-    if (k == null) return toast(context, '密码不正确');
+    if (k == null) return toast(context, tr('密码不正确'));
     try {
       await _backup(context, mnemonic: k.mnemonic, address: k.address, password: pass, nick: vault.of(cert)?.nick ?? '');
     } finally {
       k.wipe();
     }
   } catch (e) {
-    if (context.mounted) toast(context, '导出失败：$e');
+    if (context.mounted) toast(context, tr('导出失败：{0}', [e]));
   }
 }
 
@@ -219,13 +220,13 @@ class _BackupDialogState extends State<_BackupDialog> {
         await f.writeAsBytes(await bytes(), flush: true);
         // 重新读取并识别一遍，确认这份备份能用来恢复
         if (await QccBackupReader.fromBytes(await f.readAsBytes(), path: to.path) != widget.data) {
-          err = name.endsWith('.png') ? '二维码图片没能通过自动核对，请改用“保存文件”' : '写入后读回的内容不一致，请换一个位置重试';
+          err = name.endsWith('.png') ? tr('二维码图片没能通过自动核对，请改用“保存文件”') : tr('写入后读回的内容不一致，请换一个位置重试');
         } else {
           _saved.add(to.path);
         }
       }
     } catch (e) {
-      err = '保存失败：$e';
+      err = tr('保存失败：{0}', [e]);
     }
     if (mounted) setState(() => (_busy = false, _err = err));
   }
@@ -247,25 +248,25 @@ class _BackupDialogState extends State<_BackupDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('保存登录文件'),
+        title: Text(tr('保存登录文件')),
         content: SizedBox(
             width: 420,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('文件和二维码内容相同，已加密，保存任意一种即可。建议再存一份到 U 盘。恢复时需要登录密码和文件密码。'),
+              Text(tr('文件和二维码内容相同，已加密，保存任意一种即可。建议再存一份到 U 盘。恢复时需要登录密码和文件密码。')),
               const SizedBox(height: 16),
               Container(color: Colors.white, padding: const EdgeInsets.all(12), child: QrImageView(data: widget.data, version: QrVersions.auto, size: 260, gapless: true)),
               const SizedBox(height: 16),
               Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                FilledButton.icon(onPressed: _busy ? null : () => _save(widget.fileName, () async => Uint8List.fromList(widget.data.codeUnits)), icon: const Icon(Icons.save_alt, size: 18), label: const Text('保存文件')),
+                FilledButton.icon(onPressed: _busy ? null : () => _save(widget.fileName, () async => Uint8List.fromList(widget.data.codeUnits)), icon: const Icon(Icons.save_alt, size: 18), label: Text(tr('保存文件'))),
                 const SizedBox(width: 12),
-                OutlinedButton.icon(onPressed: _busy ? null : () => _save(widget.fileName.replaceAll(RegExp(r'\.qccbak$'), '.png'), _png), icon: const Icon(Icons.qr_code_2, size: 18), label: const Text('保存二维码图片')),
+                OutlinedButton.icon(onPressed: _busy ? null : () => _save(widget.fileName.replaceAll(RegExp(r'\.qccbak$'), '.png'), _png), icon: const Icon(Icons.qr_code_2, size: 18), label: Text(tr('保存二维码图片'))),
               ]),
               if (_err != null) Padding(padding: const EdgeInsets.only(top: 12), child: SelectableText(_err!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
-              for (final p in _saved) Padding(padding: const EdgeInsets.only(top: 8), child: Text('✓ 已保存并核对：$p', style: Theme.of(context).textTheme.bodySmall)),
+              for (final p in _saved) Padding(padding: const EdgeInsets.only(top: 8), child: Text(tr('✓ 已保存并核对：{0}', [p]), style: Theme.of(context).textTheme.bodySmall)),
             ])),
         actions: [
-          if (_saved.isEmpty) TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
-          FilledButton(onPressed: _saved.isEmpty ? null : () => Navigator.pop(context, true), child: const Text('完成')),
+          if (_saved.isEmpty) TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('取消'))),
+          FilledButton(onPressed: _saved.isEmpty ? null : () => Navigator.pop(context, true), child: Text(tr('完成'))),
         ],
       );
 }
