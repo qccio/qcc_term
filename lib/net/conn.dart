@@ -462,7 +462,7 @@ class GwSession {
     try {
       return await login(r.host, r.port, r.node, me, ttlMinutes: ttlMinutes, device: device);
     } on GwError catch (e) {
-      throw GwError(e.code == GwError.notAuthorised ? GwError.relayDenied : e.code, e.code == GwError.notAuthorised ? tr('中转服务器没有开放中转，或没有允许这张证书') : tr('中转服务器：{0}', [e.message]));
+      throw GwError(e.code == GwError.notAuthorised ? GwError.relayDenied : e.code, e.code == GwError.notAuthorised ? tr('中转服务器没有开放中转，或没有允许这张证书') + e.warning : tr('中转服务器：{0}', [e.message]));
     }
   }
 

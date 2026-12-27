@@ -661,5 +661,17 @@
  "系统目录禁止删除或改名：{0}": "System directories cannot be deleted or renamed: {0}",
  "系统目录下禁止递归删除：{0}": "Recursive deletion is not allowed under system directories: {0}",
  "文件系统不支持安全的递归删除": "The file system does not support safe recursive deletion",
- "SHA3-256 不一致，文件未改动": "SHA3-256 mismatch, the file was not changed"
+ "SHA3-256 不一致，文件未改动": "SHA3-256 mismatch, the file was not changed",
+ "签名文件的版本是 {0}，与要安装的 {1} 不一致": "The signature file is for version {0}, not the {1} to be installed",
+ "证书未授权，再失败 {0} 次将封锁来源 IP": "Certificate not authorised. After {0} more failures this IP will be blocked",
+ "证书未授权。来源 IP 已被封锁，{0} 分钟后解除": "Certificate not authorised. This IP is blocked for {0} more minutes",
+ "来源 IP 已被封锁，{0} 分钟后解除": "This IP is blocked for {0} more minutes",
+ "连接过于频繁，请稍后再试": "Too many connections. Try again shortly",
+ "正在登录的连接过多，请稍后再试": "Too many sign-ins in progress. Try again shortly",
+ "来自同一网络的连接过多": "Too many connections from the same network",
+ "签名错误": "Invalid signature",
+ "证书未授权": "Certificate not authorised",
+ "握手没有完成": "Handshake not completed",
+ "来源已封锁 {0} 小时：{1}": "Source blocked for {0} h: {1}",
+ "已在服务器上解除封锁：{0}": "Unblocked on the server: {0}"
 }

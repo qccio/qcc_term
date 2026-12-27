@@ -8,8 +8,8 @@ import '../i18n/text.dart';
 import 'qssl.dart';
 
 /// 网关安装包的发布签名，与网关 qcc.gateway.Release 相同。
-/// 发布者地址。为空 = 测试阶段：官方包没有发布签名，只由 get.sh 核对哈希（信任 GitHub），界面会先提示。正式发布前必须填写。
-const releaseAddress = '';
+/// 发布者地址。为空 = 不核对发布签名（只有自己编译、自己发布测试包时才这样）。
+const releaseAddress = 'QXwepeSPEVNS4F22QL4xKTMgDyv8cwode8';
 const releaseUrl = 'https://github.com/qccio/qcc_gateway/releases';
 
 class ReleaseInfo {

@@ -50,7 +50,7 @@ class VpsSession extends ChangeNotifier {
       b = await GwSession.login(vps.host, vps.port, vps.admin, me, ttlMinutes: ttlMinutes, device: dev, relay: relay);
     } on GwError catch (e) {
       a?.conn.close();
-      if (g == _gen) _set(LinkState.offline, e.code == GwError.notAuthorised ? tr('没有权限：服务器上没有这张证书的公钥（qccgw add）') : e.message);
+      if (g == _gen) _set(LinkState.offline, e.code == GwError.notAuthorised ? tr('没有权限：服务器上没有这张证书的公钥（qccgw add）') + e.warning : e.message);
       rethrow;
     }
     if (g != _gen) {

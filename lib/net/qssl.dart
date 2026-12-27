@@ -18,6 +18,9 @@ class GwError implements Exception {
   /// 网关返回的原文（中文），用来识别具体原因；[message] 已经是界面语言
   final String raw;
   GwError(this.code, this.message, [this.retryAfterMs = 0, this.raw = '']);
+
+  /// 证书没有授权时，网关附带的提醒：还剩几次、或已经封锁多久。没有就是空
+  String get warning => raw.startsWith('证书未授权') ? '\n$message' : '';
   @override
   String toString() => message;
 }

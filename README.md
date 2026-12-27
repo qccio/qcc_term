@@ -94,7 +94,9 @@ dart run tool/translate.dart ja th     # 用谷歌翻译生成 / 补齐；不写
 
 ## 发布
 
-1. 修改 `pubspec.yaml` 的 `version`，推送代码后打标签：`git tag v0.7.0 origin/main && git push origin v0.7.0`。GitHub Actions 自动编译并发布 Windows 版。
+网关安装包由发布密钥签名，发布者地址写在 `lib/net/release.dart`，安装和升级前由 Qcc_term 在本机核对。
+
+1. 修改 `pubspec.yaml` 的 `version`，执行 `bash deploy/release.sh`：提交、推送，GitHub Actions 自动编译并发布 Windows 版。
 2. 在自己的 Mac 上执行 `bash deploy/mac_release.sh <TeamID> --upload`，签名、公证后上传 macOS 版。
 
 ## License

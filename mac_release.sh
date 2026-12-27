@@ -14,7 +14,7 @@ TEAM=${1:-}
 [[ $TEAM =~ ^[A-Z0-9]{10}$ ]] || { sed -n 2,10p "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 V=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
 OUT=build/mac; DMG="$OUT/Qcc_term-$V-macos.dmg"
-security find-identity -v -p codesigning | grep -q "Developer ID Application.*($TEAM)" || { echo "钥匙串里没有 Developer ID Application 证书（$TEAM），见脚本开头第 1 步"; exit 1; }
+security find-identity -v -p codesigning | grep -q "Developer ID Application.*($TEAM)" || { echo "钥匙串里没有 Developer ID Application 证书（${TEAM}），见脚本开头第 1 步"; exit 1; }
 xcrun notarytool history --keychain-profile qcc >/dev/null 2>&1 || { echo "没有保存公证凭据，见脚本开头第 2 步"; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT/dmg"
 

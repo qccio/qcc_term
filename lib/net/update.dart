@@ -53,13 +53,27 @@ class GatewayUpdate {
   /// 开始升级。由 systemd 单独执行，终端和连接断开都不影响它。
   static Future<void> start(GwConn c, String version) async {
     if (!RegExp(r'^\d{1,4}\.\d{1,4}\.\d{1,4}$').hasMatch(version)) throw ArgumentError(version);
-    final get = '$releaseUrl/download/v$version/get.sh';
-    // 先完整下载再执行；正式启用发布签名后改为 qccgw upgrade
-    final script = releaseAddress.isNotEmpty
-        ? '/opt/qccgateway/current/qccgw upgrade'
-        : 'T=\$(mktemp -d); if command -v curl >/dev/null; then curl -fsSL -o \$T/get.sh $get; else wget -qO \$T/get.sh $get; fi && sh \$T/get.sh; R=\$?; rm -rf \$T; exit \$R';
+    final String script;
+    if (releaseAddress.isEmpty) {
+      final get = '$releaseUrl/download/v$version/get.sh';
+      script = 'T=\$(mktemp -d); if command -v curl >/dev/null; then curl -fsSL -o \$T/get.sh $get; else wget -qO \$T/get.sh $get; fi && sh \$T/get.sh; R=\$?; rm -rf \$T; exit \$R';
+    } else {
+      // 签名在本机核对：0.6.0 及更早的网关没有内置发布者地址，自己验不了。服务器只需核对哈希
+      final (_, m) = await runRoot(c, 'uname -m');
+      final arch = const {'x86_64': 'x64', 'amd64': 'x64', 'aarch64': 'aarch64', 'arm64': 'aarch64'}[m.trim()];
+      if (arch == null) throw GwError(GwError.badMessage, tr('不支持的处理器 {0}', [m]));
+      final i = await ReleaseInfo.latest(arch);
+      if (i.version != version) throw GwError(GwError.badMessage, tr('签名文件的版本是 {0}，与要安装的 {1} 不一致', [i.version, version]));
+      script = installScript(i);
+    }
     final (rc, out) = await runRoot(c, "systemctl reset-failed $_unit 2>/dev/null; systemd-run --quiet --unit=$_unit --property=Type=exec /bin/sh -c '$script'");
     if (rc != 0) throw GwError(GwError.io, out.contains('already') ? tr('服务器正在升级，请稍等') : tr('无法开始升级：{0}', [out]));
+  }
+
+  /// 在服务器上下载、核对哈希、安装。放在单引号里执行，所以内容不能含单引号；各项都已由 [ReleaseInfo.verify] 限定字符。
+  static String installScript(ReleaseInfo i, [String? url]) {
+    final u = url ?? i.url;
+    return 'T=\$(mktemp -d); cd \$T && if command -v curl >/dev/null; then curl -fsSL -o p.tgz $u; else wget -qO p.tgz $u; fi && echo "${i.sha256}  p.tgz" | sha256sum -c --quiet && tar xzf p.tgz && sh qcc_gateway/install.sh; R=\$?; cd /; rm -rf \$T; exit \$R';
   }
 
   /// （状态, 最近的日志）。状态：active / inactive / failed
