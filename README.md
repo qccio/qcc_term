@@ -96,8 +96,12 @@ dart run tool/translate.dart ja th     # 用谷歌翻译生成 / 补齐；不写
 
 网关安装包由发布密钥签名，发布者地址写在 `lib/net/release.dart`，安装和升级前由 Qcc_term 在本机核对。
 
-1. 修改 `pubspec.yaml` 的 `version`，执行 `bash deploy/release.sh`：提交、推送，GitHub Actions 自动编译并发布 Windows 版。
-2. 在自己的 Mac 上执行 `bash deploy/mac_release.sh <TeamID> --upload`，签名、公证后上传 macOS 版。
+1. 修改 `pubspec.yaml` 的 `version`，执行 `bash deploy/release.sh` 提交并推送。
+2. Mac：`bash deploy/mac_release.sh` 编译、签名、公证，生成 dmg。
+3. Windows：`powershell -ExecutionPolicy Bypass -File deploy\windows_release.ps1` 编译并打成 zip。
+4. `bash deploy/site_release.sh <dmg> <zip>` 生成网站下载目录 `build/site/download`（第 2 步已自动处理 dmg）。
+
+qcc_core 公开以后，第 1 步会打标签，由 GitHub Actions 编译并发布 Windows 版。
 
 ## License
 

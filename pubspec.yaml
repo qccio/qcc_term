@@ -1,6 +1,6 @@
 name: qcc_term
 description: Qcc_term —— 通过 QCC-SSL（ML-KEM-1024 / ML-DSA-87）管理 Qcc_Gateway 服务器的桌面客户端。
-version: 0.7.1+13
+version: 0.7.2+14
 publish_to: none
 
 environment:
