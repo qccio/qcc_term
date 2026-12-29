@@ -1,0 +1,50 @@
+# 推送标签 v0.7.0 → 编译 Windows 版 → 发布到 Releases。
+# Mac 版要用 Apple 开发者证书签名，证书不放到 GitHub，在自己的 Mac 上执行 deploy/mac_release.sh。
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:            # 手动运行：只编译，不发布，用来先验证能不能编译
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 核对版本号
+        if: github.ref_type == 'tag'
+        run: |
+          grep -q "^version: ${GITHUB_REF_NAME#v}+" pubspec.yaml || { echo "标签与 pubspec.yaml 的 version 不一致"; exit 1; }
+      - name: 取 qcc_core（必须是公开仓库）
+        run: git clone --depth 1 https://github.com/qccio/qcc_core ../qcc_core
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: 补齐 Windows 工程文件（已有的文件不会被覆盖）
+        run: |
+          flutter create --platforms=windows --org com.qccio --project-name qcc_term .
+          rm -f test/widget_test.dart
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: 打包（带上 VC++ 运行库，新装的 Windows 也能启动）
+        run: |
+          D=build/windows/x64/runner/Release
+          for f in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do cp "/c/Windows/System32/$f" "$D/"; done
+          cp LICENSE "$D/"
+          mv "$D" Qcc_term
+          V=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
+          7z a -tzip "Qcc_term-$V-windows-x64.zip" Qcc_term > /dev/null
+          sha256sum "Qcc_term-$V-windows-x64.zip" > "Qcc_term-$V-windows-x64.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Qcc_term-*-windows-x64.zip*
+      - name: 发布
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" Qcc_term-*-windows-x64.zip* --title "$GITHUB_REF_NAME" --generate-notes

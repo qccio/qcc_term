@@ -9,7 +9,8 @@ String tr(String zh, [List<Object?>? args]) => fill(Lang.find(zh), args);
 String serverText(String s) {
   if (Lang.code == 'zh-cn') return s;
   final (k, a) = matchServerText(s);
-  if (k != null) return tr(k, a);
+  // 变量里可能还是一句网关的说明，例如“已停止 …。但端口又被占用”
+  if (k != null) return tr(k, [for (final x in a) x is String && x.length < s.length ? serverText(x) : x]);
   // “已保存，已在 ufw 放行 9111。注意：…” 这类由几句拼成的，逐句翻译
   final parts = s.split(RegExp(r'(?<=[，。])'));
   if (parts.length < 2) return s;

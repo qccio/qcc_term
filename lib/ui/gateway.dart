@@ -16,8 +16,9 @@ import '../net/qssl.dart';
 import '../net/release.dart';
 import '../net/update.dart';
 import 'dialogs.dart';
+import 'ports.dart';
 
-/// 网关设置：概览（含升级）、端口映射、中转、邮件通报、安全记录。[onSsh] 打开 SSH 开关流程；[onLogin] 重新登录；[bridges] 由主页保存，离开本页后继续工作。
+/// 网关设置：概览（含升级）、端口映射、中转、邮件通报、监控、安全记录。[onSsh] 打开 SSH 开关流程；[onLogin] 重新登录；[bridges] 由主页保存，离开本页后继续工作。
 class GatewayPage extends StatefulWidget {
   final VpsSession session;
   final AppStore store;
@@ -31,7 +32,7 @@ class GatewayPage extends StatefulWidget {
 }
 
 class _GatewayPageState extends State<GatewayPage> {
-  static List<(IconData, String, String)> get _tabs => [(Icons.dashboard_outlined, tr('概览'), 'overview'), (Icons.swap_horiz, tr('端口映射'), 'maps'), (Icons.alt_route, tr('中转'), 'relay'), (Icons.mail_outline, tr('邮件通报'), 'mail'), (Icons.history, tr('安全记录'), 'events')];
+  static List<(IconData, String, String)> get _tabs => [(Icons.dashboard_outlined, tr('概览'), 'overview'), (Icons.swap_horiz, tr('端口映射'), 'maps'), (Icons.alt_route, tr('中转'), 'relay'), (Icons.mail_outline, tr('邮件通报'), 'mail'), (Icons.monitor_heart_outlined, tr('监控'), 'watch'), (Icons.history, tr('安全记录'), 'events')];
   int _i = 0, _req = 0;
   Map<String, dynamic>? _data;
   String? _err, _latest;
@@ -41,6 +42,8 @@ class _GatewayPageState extends State<GatewayPage> {
   final _to = TextEditingController(), _name = TextEditingController(), _code = TextEditingController(), _pw = TextEditingController();
   String _zone = '';
   bool _auth = false; // 正在填写授权码
+  Set<int> _digest = {}; // 一般事件的发送时段；空 = 立即
+  int _report = -1; // 每日报告的时间；-1 = 不发
 
   // 中转表单
   final _allow = TextEditingController(), _mbps = TextEditingController();
@@ -88,6 +91,8 @@ class _GatewayPageState extends State<GatewayPage> {
         _name.text = '${d['name'] ?? _s.vps.title}';
         _zone = d['on'] == true ? '${d['zone']}' : _deviceZone();
         _auth = d['on'] != true;
+        _digest = {for (final x in '${d['digest'] ?? ''}'.split(',')) ?int.tryParse(x)};
+        _report = int.tryParse('${d['report'] ?? ''}') ?? -1;
       }
       setState(() => _data = d);
     } catch (e) {
@@ -162,7 +167,7 @@ class _GatewayPageState extends State<GatewayPage> {
                           padding: const EdgeInsets.all(20),
                           child: Align(
                               alignment: Alignment.topLeft,
-                              child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: switch (_i) { 0 => _overview(cs, d), 1 => _maps(cs, d), 2 => _relay(cs, d), 3 => _mail(cs, d), _ => _events(cs, d) })))),
+                              child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 760), child: switch (_i) { 0 => _overview(cs, d), 1 => _maps(cs, d), 2 => _relay(cs, d), 3 => _mail(cs, d), 4 => WatchForm(data: d, busy: _busy, change: _change, reload: _load), _ => _events(cs, d) })))),
         ]));
   }
 
@@ -214,21 +219,7 @@ class _GatewayPageState extends State<GatewayPage> {
       const SizedBox(height: 20),
       Text(tr('正在开放的端口'), style: Theme.of(context).textTheme.titleSmall),
       const SizedBox(height: 4),
-      for (final (scope, title) in [('public', tr('可能从外网访问')), ('lan', tr('只在内网')), ('local', tr('只在本机，外面访问不到'))])
-        if (ports.any((p) => p['scope'] == scope)) ...[
-          Padding(padding: const EdgeInsets.only(top: 12, bottom: 4), child: Text(title, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))),
-          for (final p in ports)
-            if (p['scope'] == scope)
-              Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Row(children: [
-                    SizedBox(width: 90, child: Text('${p['proto']} ${p['port']}', style: const TextStyle(fontWeight: FontWeight.w600))),
-                    Expanded(
-                        child: Text(
-                            p['gateway'] == true && p['port'] == d['port'] ? tr('Qcc_Gateway（Qcc_term 的入口，不要关闭）') : isGateway(p) ? tr('Qcc_Gateway 端口映射') : [if ('${p['unit']}'.isNotEmpty) p['unit'], if ('${p['program']}'.isNotEmpty) p['program']].join('  ').ifEmpty(tr('未知程序')),
-                            overflow: TextOverflow.ellipsis)),
-                  ])),
-        ],
+      PortList(ports: ports, main: n('port').toInt(), busy: _busy, change: _change, reload: _load),
       const SizedBox(height: 12),
       Text(tr('服务商后台的防火墙和路由器在这里看不到，所以写的是“可能”。'), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
     ]);
@@ -586,6 +577,44 @@ class _GatewayPageState extends State<GatewayPage> {
                 items: [for (final z in zones) DropdownMenuItem(value: z, child: Text(z))],
                 onChanged: (z) => _zone = z!)),
       ]),
+      if (d['digest'] != null) ...[
+        const SizedBox(height: 20),
+        Text(tr('3. 什么时候发送'), style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+            segments: [ButtonSegment(value: 0, label: Text(tr('立即'))), ButtonSegment(value: 1, label: Text(tr('每天一次'))), ButtonSegment(value: 2, label: Text(tr('指定时段')))],
+            selected: {_digest.isEmpty ? 0 : _digest.length == 1 ? 1 : 2},
+            onSelectionChanged: (v) => setState(() => _digest = switch (v.first) { 0 => {}, 1 => {8}, _ => {8, 20} })),
+        if (_digest.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(spacing: 4, runSpacing: 4, children: [
+            for (var h = 0; h < 24; h++)
+              FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  showCheckmark: false,
+                  label: Text('${'$h'.padLeft(2, '0')}:00', style: const TextStyle(fontSize: 11)),
+                  selected: _digest.contains(h),
+                  onSelected: (on) => setState(() {
+                        if (on) {
+                          _digest = {if (_digest.length > 1) ..._digest, h};
+                        } else if (_digest.length > 1) {
+                          _digest = {..._digest}..remove(h);
+                        }
+                      }))
+          ]),
+        ],
+        const SizedBox(height: 6),
+        Text(tr('有入侵迹象或服务已受影响时，不等时段，总是立即发送：从新的国家登录、登录证书或设置被修改、出现新端口或可疑程序、负载过高、流量异常、磁盘不足。'), style: small),
+        const SizedBox(height: 8),
+        SizedBox(
+            width: 260,
+            child: DropdownButtonFormField<int>(
+                key: ValueKey('report $_report'),
+                initialValue: _report,
+                decoration: InputDecoration(labelText: tr('每日报告（登录、负载、流量、端口）')),
+                items: [DropdownMenuItem(value: -1, child: Text(tr('不发送'))), for (var h = 0; h < 24; h++) DropdownMenuItem(value: h, child: Text('${'$h'.padLeft(2, '0')}:00'))],
+                onChanged: (h) => _report = h!)),
+      ],
       const SizedBox(height: 16),
       Row(children: [
         FilledButton(
@@ -613,7 +642,7 @@ class _GatewayPageState extends State<GatewayPage> {
     final to = _to.text.trim(), code = _code.text.replaceAll(RegExp(r'\s'), '');
     if (to.isEmpty) return toast(context, tr('请填写收件邮箱'));
     if (_auth && (!code.startsWith('QMAILAUTH1:') || _pw.text.isEmpty)) return toast(context, tr('请粘贴完整的授权码，并填写邮箱密码'));
-    final args = {if (_auth) 'code': code, if (_auth) 'password': _pw.text, 'to': to, 'name': _name.text.trim(), 'zone': _zone};
+    final args = {if (_auth) 'code': code, if (_auth) 'password': _pw.text, 'to': to, 'name': _name.text.trim(), 'zone': _zone, if (_data?['digest'] != null) ...{'digest': (_digest.toList()..sort()).join(','), 'report': _report < 0 ? '' : '$_report'}};
     final fresh = _auth;
     if (!await _change(_auth ? 'mail.login' : 'mail.set', args, _auth ? tr('授权发件邮箱') : tr('保存邮件设置')) || !mounted) return;
     _code.clear();
@@ -756,8 +785,4 @@ class _MapDialogState extends State<_MapDialog> {
       actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('取消'))), FilledButton(onPressed: _ok, child: Text(tr('保存')))],
     );
   }
-}
-
-extension on String {
-  String ifEmpty(String other) => isEmpty ? other : this;
 }
