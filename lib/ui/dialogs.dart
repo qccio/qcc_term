@@ -289,9 +289,55 @@ class _EditDialogState extends State<_EditDialog> {
       );
 }
 
-/// 设置：登录证书、会话时长。
+/// 证书的用途：部署新 VPS、添加已安装的服务器、换到已有的服务器
+enum CertUse { deploy, add, change }
+
+/// 点一张证书后选择怎么用。取消返回 null。
+Future<(CertUse, Vps?)?> chooseCertUse(BuildContext context, AppStore store, Cert x) async {
+  final others = [for (final v in store.servers) if (v.cert != x.address) v]..sort((a, b) => compareNames(a.title, b.title));
+  final a = await showDialog<CertUse>(
+      context: context,
+      builder: (c) {
+        Widget item(CertUse u, IconData icon, String title, String sub) =>
+            ListTile(leading: Icon(icon), title: Text(title), subtitle: Text(sub), onTap: () => Navigator.pop(c, u));
+        return AlertDialog(
+            title: Text(tr('使用证书 {0}', [x.name])),
+            contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+            content: SizedBox(
+                width: 460,
+                child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  item(CertUse.deploy, Icons.rocket_launch_outlined, tr('部署新 VPS（root 密码）…'), tr('服务器还没有安装 Qcc_Gateway')),
+                  item(CertUse.add, Icons.add_link, tr('添加已安装的服务器…'), tr('服务器已经安装 Qcc_Gateway')),
+                  if (others.isNotEmpty) item(CertUse.change, Icons.swap_horiz, tr('用于列表里的服务器…'), tr('替换那台服务器现在的登录证书')),
+                ]))),
+            actions: [TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('取消')))]);
+      });
+  if (a == null || !context.mounted) return null;
+  if (a != CertUse.change) return (a, null);
+  final v = await showDialog<Vps>(
+      context: context,
+      builder: (c) => AlertDialog(
+          title: Text(tr('哪台服务器使用证书 {0}', [x.name])),
+          contentPadding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
+          content: SizedBox(
+              width: 460,
+              height: (others.length * 56.0).clamp(56.0, MediaQuery.sizeOf(c).height * .6),
+              child: ListView.builder(
+                  itemExtent: 56,
+                  itemCount: others.length,
+                  itemBuilder: (_, i) => ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.dns_outlined, size: 20),
+                      title: Text(others[i].title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(others[i].group, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      onTap: () => Navigator.pop(c, others[i])))),
+          actions: [TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('取消')))]));
+  return v == null ? null : (a, v);
+}
+
+/// 设置：登录证书、会话时长。点一张证书可以直接用它（关闭设置后进入对应流程）。
 Future<void> showSettings(BuildContext c, AppStore store, Vault vault,
-        {required Future<void> Function() onCreate, required void Function(String cert) onPublic, required void Function(String cert) onExport, required Future<void> Function(String cert) onRemove}) =>
+        {required void Function(String cert, CertUse use, Vps? v) onUse, required Future<void> Function() onCreate, required void Function(String cert) onPublic, required void Function(String cert) onExport, required Future<void> Function(String cert) onRemove}) =>
     showDialog<void>(
         context: c,
         builder: (c) => ListenableBuilder(
@@ -338,6 +384,12 @@ Future<void> showSettings(BuildContext c, AppStore store, Vault vault,
                               child: CertList(
                                   vault: vault,
                                   store: store,
+                                  onPick: (x) async {
+                                    final u = await chooseCertUse(c, store, x);
+                                    if (u == null || !c.mounted) return;
+                                    Navigator.pop(c);
+                                    onUse(x.address, u.$1, u.$2);
+                                  },
                                   trailing: (x) => PopupMenuButton<int>(
                                   tooltip: tr('操作'),
                                   onSelected: (a) async {
@@ -359,7 +411,7 @@ Future<void> showSettings(BuildContext c, AppStore store, Vault vault,
                                         PopupMenuItem(value: 3, child: Text(tr('删除…'))),
                                       ]))),
                         const SizedBox(height: 8),
-                        Text(tr('公钥文件给服务器，可以公开。登录文件是私钥备份，不要给任何人。'), style: Theme.of(c).textTheme.bodySmall),
+                        Text(tr('点一张证书即可使用它。公钥文件给服务器，可以公开。登录文件是私钥备份，不要给任何人。'), style: Theme.of(c).textTheme.bodySmall),
                       ]))),
                   actions: [FilledButton(onPressed: () => Navigator.pop(c), child: Text(tr('完成')))],
                 )));

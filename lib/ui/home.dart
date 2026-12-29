@@ -118,8 +118,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// 更换登录证书：用现有登录放入新公钥 → 用新证书登录成功 → 才改用它，并询问是否从服务器删除旧的。任何一步失败，旧证书仍然可用。
-  Future<void> _changeCert(Vps v) async {
-    final old = v.cert, to = await pickCert(context, widget.vault, _store, tr('更换 {0} 的登录证书', [v.title]), current: old);
+  Future<void> _changeCert(Vps v, [String? use]) async {
+    final old = v.cert, to = use ?? await pickCert(context, widget.vault, _store, tr('更换 {0} 的登录证书', [v.title]), current: old);
     if (to == null || to == old || !mounted) return;
     final s = _of(v), c = s.fileConn;
     if (c == null || !s.online) {
@@ -170,9 +170,9 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// SSH 部署 → 用 QCC-SSL 登录 → 更换 root 密码。
-  Future<void> _deploy() async {
+  Future<void> _deploy([String? use]) async {
     if (_full()) return;
-    final cert = await pickCert(context, widget.vault, _store, tr('新服务器使用哪张登录证书'));
+    final cert = use ?? await pickCert(context, widget.vault, _store, tr('新服务器使用哪张登录证书'));
     if (cert == null || !mounted) return;
     final key = await publicKeyOf(context, widget.vault, cert);
     if (key == null || !mounted) return;
@@ -251,9 +251,12 @@ class _HomePageState extends State<HomePage> {
     if (_cur == v) _cur = _tab = null;
   }
 
-  Future<void> _add() async {
+  /// 设置里点了一张证书：部署新 VPS、添加已安装的服务器，或换到列表里的某台服务器
+  Future<void> _useCert(String cert, CertUse use, Vps? v) => switch (use) { CertUse.deploy => _deploy(cert), CertUse.add => _add(cert), CertUse.change => _changeCert(v!, cert) };
+
+  Future<void> _add([String? use]) async {
     if (_full()) return;
-    final cert = await pickCert(context, widget.vault, _store, tr('这台服务器使用哪张登录证书'));
+    final cert = use ?? await pickCert(context, widget.vault, _store, tr('这台服务器使用哪张登录证书'));
     if (cert == null || !mounted) return;
     final key = await publicKeyOf(context, widget.vault, cert);
     if (key == null || !mounted) return;
@@ -352,7 +355,7 @@ class _HomePageState extends State<HomePage> {
               IconButton(
                   icon: const Icon(Icons.settings, size: 18),
                   tooltip: tr('设置'),
-                  onPressed: () => showSettings(context, _store, widget.vault, onCreate: () => createCert(context, widget.vault), onPublic: (x) => exportPublicKey(context, widget.vault, x), onExport: (x) => exportLoginFile(context, widget.vault, x), onRemove: (x) async {
+                  onPressed: () => showSettings(context, _store, widget.vault, onUse: _useCert, onCreate: () => createCert(context, widget.vault), onPublic: (x) => exportPublicKey(context, widget.vault, x), onExport: (x) => exportLoginFile(context, widget.vault, x), onRemove: (x) async {
                         for (final s in _sessions.values) {
                           if (s.vps.cert == x) s.disconnect();
                         }
