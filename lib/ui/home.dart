@@ -12,6 +12,7 @@ import '../model/vault.dart';
 import '../net/bridge.dart';
 import '../net/conn.dart';
 import '../net/deploy.dart';
+import '../net/kernel.dart';
 import '../net/qssl.dart';
 import '../net/update.dart';
 import 'deploy.dart';
@@ -19,6 +20,7 @@ import 'dialogs.dart';
 import 'files_panel.dart';
 import 'gateway.dart';
 import 'identity.dart';
+import 'server_list.dart';
 
 class HomePage extends StatefulWidget {
   final AppStore store;
@@ -33,6 +35,7 @@ class _HomePageState extends State<HomePage> {
   final Map<String, VpsSession> _sessions = {}; // adminId → 会话
   final Map<String, LocalBridge> _bridges = {}; // adminId|映射名称 → 本机入口
   final Set<String> _outdated = {}; // 网关有新版本的服务器
+  final Map<String, KernelInfo> _kernels = {}; // adminId → 最近一次内核检查
   Vps? _cur;
   ShellTab? _tab;
   Timer? _clock;
@@ -71,7 +74,7 @@ class _HomePageState extends State<HomePage> {
     for (final v in list) {
       if (widget.vault.of(v.cert) == null) {
         if (!mounted) return false;
-        final c = await pickCert(context, widget.vault, tr('选择 {0} 的登录证书', [v.title]));
+        final c = await pickCert(context, widget.vault, _store, tr('选择 {0} 的登录证书', [v.title]));
         if (c == null) return false;
         v.cert = c;
         await _store.save();
@@ -99,6 +102,7 @@ class _HomePageState extends State<HomePage> {
             try {
               await _of(v).connect(me, _store.ttlMinutes);
               unawaited(_checkVersion(v));
+              unawaited(_checkKernel(v));
               if (mounted && (_cur == null || list.length == 1)) setState(() => _select(v));
             } on GwError catch (e) {
               all = false;
@@ -115,7 +119,7 @@ class _HomePageState extends State<HomePage> {
 
   /// 更换登录证书：用现有登录放入新公钥 → 用新证书登录成功 → 才改用它，并询问是否从服务器删除旧的。任何一步失败，旧证书仍然可用。
   Future<void> _changeCert(Vps v) async {
-    final old = v.cert, to = await pickCert(context, widget.vault, tr('更换 {0} 的登录证书', [v.title]), current: old);
+    final old = v.cert, to = await pickCert(context, widget.vault, _store, tr('更换 {0} 的登录证书', [v.title]), current: old);
     if (to == null || to == old || !mounted) return;
     final s = _of(v), c = s.fileConn;
     if (c == null || !s.online) {
@@ -168,7 +172,7 @@ class _HomePageState extends State<HomePage> {
   /// SSH 部署 → 用 QCC-SSL 登录 → 更换 root 密码。
   Future<void> _deploy() async {
     if (_full()) return;
-    final cert = await pickCert(context, widget.vault, tr('新服务器使用哪张登录证书'));
+    final cert = await pickCert(context, widget.vault, _store, tr('新服务器使用哪张登录证书'));
     if (cert == null || !mounted) return;
     final key = await publicKeyOf(context, widget.vault, cert);
     if (key == null || !mounted) return;
@@ -180,6 +184,7 @@ class _HomePageState extends State<HomePage> {
     }
     // 先保存：即使这次没有登录，服务器也已经部署好，不能丢失它的身份
     _store.servers.add(v);
+    _store.folded.remove(AppStore.groupKey(v.group));
     await _store.save();
     if (!mounted || !await _login([v]) || !mounted) return;
     await _rootPassword(v);
@@ -248,7 +253,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _add() async {
     if (_full()) return;
-    final cert = await pickCert(context, widget.vault, tr('这台服务器使用哪张登录证书'));
+    final cert = await pickCert(context, widget.vault, _store, tr('这台服务器使用哪张登录证书'));
     if (cert == null || !mounted) return;
     final key = await publicKeyOf(context, widget.vault, cert);
     if (key == null || !mounted) return;
@@ -256,6 +261,7 @@ class _HomePageState extends State<HomePage> {
     if (v == null) return;
     v.cert = cert;
     _store.servers.add(v);
+    _store.folded.remove(AppStore.groupKey(v.group));
     await _store.save();
     if (mounted) await _login([v]);
   }
@@ -272,6 +278,8 @@ class _HomePageState extends State<HomePage> {
         if (v.name.isEmpty) v.name = _store.newName();
         await _store.save();
         if (mounted && (v.host != h || v.port != p || v.relay != r) && _of(v).online) toast(context, tr('新地址在下次连接时使用；当前连接不受影响'));
+      case 'move':
+        await moveToGroup(context, _store, v);
       case 'cert':
         await _changeCert(v);
       case 'del':
@@ -282,6 +290,8 @@ class _HomePageState extends State<HomePage> {
         await _rootPassword(v);
       case 'ssh':
         await _ssh(v);
+      case 'kernel':
+        await _kernel(v);
       case 'gw':
         _gateway(v);
     }
@@ -299,6 +309,24 @@ class _HomePageState extends State<HomePage> {
     } on GwError catch (_) {}
   }
 
+  /// 每次登录后检查一次内核，需要更新或重启时在列表里标记。检查不了就不标记。
+  Future<void> _checkKernel(Vps v) async {
+    try {
+      final c = _of(v).fileConn;
+      if (c == null) return;
+      final k = await KernelInfo.check(c);
+      if (mounted) setState(() => _kernels[v.admin] = k);
+    } on GwError catch (_) {}
+  }
+
+  Future<void> _kernel(Vps v) => showKernel(context, v, _kernels[v.admin], ({required bool refresh}) async {
+        final c = _of(v).fileConn;
+        if (c == null) throw GwError(0, tr('没有连接'));
+        final k = await KernelInfo.check(c, refresh: refresh);
+        if (mounted) setState(() => _kernels[v.admin] = k);
+        return k;
+      });
+
   Color _dot(VpsSession? s) => switch (s?.state) { LinkState.online => Colors.greenAccent, LinkState.connecting || LinkState.reconnecting => Colors.amber, _ => Colors.grey };
 
   /// 列表里不显示 IP，只显示状态和证书
@@ -312,11 +340,15 @@ class _HomePageState extends State<HomePage> {
             padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
             child: Row(children: [
               const Expanded(child: Text('VPS', style: TextStyle(fontWeight: FontWeight.w600))),
-              PopupMenuButton<bool>(
+              PopupMenuButton<String>(
                   icon: const Icon(Icons.add, size: 20),
                   tooltip: tr('添加 VPS'),
-                  onSelected: (d) => d ? _deploy() : _add(),
-                  itemBuilder: (_) => [PopupMenuItem(value: true, child: Text(tr('部署新 VPS（root 密码）…'))), PopupMenuItem(value: false, child: Text(tr('添加已安装的服务器…')))]),
+                  onSelected: (a) => switch (a) { 'deploy' => _deploy(), 'add' => _add(), _ => newGroup(context, _store) },
+                  itemBuilder: (_) => [
+                        PopupMenuItem(value: 'deploy', child: Text(tr('部署新 VPS（root 密码）…'))),
+                        PopupMenuItem(value: 'add', child: Text(tr('添加已安装的服务器…'))),
+                        PopupMenuItem(value: 'group', child: Text(tr('新建分组…'))),
+                      ]),
               IconButton(
                   icon: const Icon(Icons.settings, size: 18),
                   tooltip: tr('设置'),
@@ -328,28 +360,23 @@ class _HomePageState extends State<HomePage> {
                       })),
             ])),
         Expanded(
-            child: ListView(children: [
-          if (_store.servers.isEmpty) Padding(padding: EdgeInsets.all(16), child: Text(tr('点 + 部署或添加第一台 VPS'))),
-          for (final g in _store.groups.entries) ...[
-            Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 4, 0),
-                child: Row(children: [
-                  Expanded(child: Text(g.key, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant))),
-                  IconButton(
-                      icon: const Icon(Icons.login, size: 16),
-                      tooltip: tr('登录整组（只输一次密码）'),
-                      onPressed: () => _login([for (final v in g.value) if (_of(v).state == LinkState.offline) v])),
-                ])),
-            for (final v in g.value)
-              ListTile(
+            child: ServerList(
+                store: _store,
+                online: (v) => _sessions[v.admin]?.online ?? false,
+                warn: (v) => _kernels[v.admin]?.advise ?? false,
+                onLogin: (l) => _login([for (final v in l) if (_of(v).state == LinkState.offline) v]),
+                row: (v) => ListTile(
                   dense: true,
                   selected: v == _cur,
                   selectedTileColor: cs.surfaceContainerHighest,
-                  contentPadding: const EdgeInsets.only(left: 12, right: 0),
+                  contentPadding: const EdgeInsetsDirectional.only(start: 26),
                   minLeadingWidth: 8,
                   leading: Icon(Icons.circle, size: 10, color: _dot(_sessions[v.admin])),
                   title: Text(v.title, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(_status(v), overflow: TextOverflow.ellipsis),
+                  subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(_status(v), overflow: TextOverflow.ellipsis),
+                    if (_kernels[v.admin] case final k? when k.label.isNotEmpty) KernelMark(info: k, onTap: () => _kernel(v)),
+                  ]),
                   trailing: PopupMenuButton<String>(
                       tooltip: tr('操作'),
                       icon: const Icon(Icons.more_vert, size: 18),
@@ -359,13 +386,13 @@ class _HomePageState extends State<HomePage> {
                             if (_of(v).online) PopupMenuItem(value: 'gw', child: Text(tr('网关设置…'))),
                             if (_of(v).online) PopupMenuItem(value: 'root', child: Text(tr('更换 root 密码…'))),
                             if (_of(v).online) PopupMenuItem(value: 'ssh', child: Text(tr('SSH 开关…'))),
+                            if (_of(v).online) PopupMenuItem(value: 'kernel', child: Text(tr('内核检查…'))),
                             PopupMenuItem(value: 'edit', child: Text(tr('编辑名称、地址…'))),
+                            PopupMenuItem(value: 'move', child: Text(tr('移到分组…'))),
                             PopupMenuItem(value: 'cert', child: Text(tr('更换登录证书…'))),
                             PopupMenuItem(value: 'del', child: Text(tr('删除…'))),
                           ]),
-                  onTap: () => setState(() => _select(v))),
-          ],
-        ])),
+                  onTap: () => setState(() => _select(v))))),
       ]);
 
   /// 终端右键菜单。
@@ -492,7 +519,7 @@ class _HomePageState extends State<HomePage> {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
         body: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      SizedBox(width: 230, child: Material(color: cs.surfaceContainerLow, child: _sidebar(cs))),
+      SizedBox(width: 250, child: Material(color: cs.surfaceContainerLow, child: _sidebar(cs))),
       VerticalDivider(width: 1, color: cs.outlineVariant),
       Expanded(child: _main(cs)),
     ]));

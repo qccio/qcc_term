@@ -6,6 +6,7 @@ import '../i18n/i18n.dart';
 import '../model/store.dart';
 import '../model/vault.dart';
 import '../net/client.dart';
+import 'cert_list.dart';
 import 'relay.dart';
 
 void toast(BuildContext c, String m) {
@@ -298,43 +299,9 @@ Future<void> showSettings(BuildContext c, AppStore store, Vault vault,
             builder: (c, _) => AlertDialog(
                   title: Text(tr('设置')),
                   content: SizedBox(
-                      width: 520,
+                      width: 720,
                       child: SingleChildScrollView(
                           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Row(children: [
-                          Expanded(child: Text(tr('登录证书（ML-DSA-87）'), style: Theme.of(c).textTheme.titleSmall)),
-                          TextButton.icon(onPressed: onCreate, icon: const Icon(Icons.add, size: 18), label: Text(tr('新建或恢复'))),
-                        ]),
-                        if (vault.certs.isEmpty) Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text(tr('还没有证书。部署或添加服务器时也会提示创建。'))),
-                        for (final x in vault.certs)
-                          ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              leading: const Icon(Icons.badge_outlined),
-                              title: Text(x.name),
-                              subtitle: Text('${x.address}\n${_usedBy(store, x.address)}', style: const TextStyle(fontSize: 12)),
-                              isThreeLine: true,
-                              trailing: PopupMenuButton<int>(
-                                  tooltip: tr('操作'),
-                                  onSelected: (a) async {
-                                    switch (a) {
-                                      case 0:
-                                        onPublic(x.address);
-                                      case 1:
-                                        onExport(x.address);
-                                      case 2:
-                                        await Clipboard.setData(ClipboardData(text: x.address));
-                                      default:
-                                        if (await confirm(c, tr('从本机删除证书 {0}？', [x.name]), tr('{0}。\n\n删除后需要用登录文件或二维码恢复。没有备份就无法再用它登录。', [_usedBy(store, x.address)]), action: tr('删除'), danger: true)) await onRemove(x.address);
-                                    }
-                                  },
-                                  itemBuilder: (_) => [
-                                        PopupMenuItem(value: 0, child: Text(tr('导出公钥文件…'))),
-                                        PopupMenuItem(value: 1, child: Text(tr('备份登录文件…'))),
-                                        PopupMenuItem(value: 2, child: Text(tr('复制地址'))),
-                                        PopupMenuItem(value: 3, child: Text(tr('删除…'))),
-                                      ])),
-                        Text(tr('公钥文件给服务器，可以公开。登录文件是私钥备份，不要给任何人。'), style: Theme.of(c).textTheme.bodySmall),
-                        const SizedBox(height: 16),
                         Row(children: [
                           Expanded(child: Text(tr('会话时长（到期后重新输入密码；服务器可以设得更短）'))),
                           const SizedBox(width: 12),
@@ -359,6 +326,40 @@ Future<void> showSettings(BuildContext c, AppStore store, Vault vault,
                                 await store.save();
                               }),
                         ]),
+                        const SizedBox(height: 16),
+                        Row(children: [
+                          Expanded(child: Text(tr('登录证书（ML-DSA-87）'), style: Theme.of(c).textTheme.titleSmall)),
+                          TextButton.icon(onPressed: onCreate, icon: const Icon(Icons.add, size: 18), label: Text(tr('新建或恢复'))),
+                        ]),
+                        if (vault.certs.isEmpty) Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text(tr('还没有证书。部署或添加服务器时也会提示创建。'))),
+                        if (vault.certs.isNotEmpty)
+                          SizedBox(
+                              height: CertList.heightFor(vault.certs.length, 720, MediaQuery.sizeOf(c).height - 420),
+                              child: CertList(
+                                  vault: vault,
+                                  store: store,
+                                  trailing: (x) => PopupMenuButton<int>(
+                                  tooltip: tr('操作'),
+                                  onSelected: (a) async {
+                                    switch (a) {
+                                      case 0:
+                                        onPublic(x.address);
+                                      case 1:
+                                        onExport(x.address);
+                                      case 2:
+                                        await Clipboard.setData(ClipboardData(text: x.address));
+                                      default:
+                                        if (await confirm(c, tr('从本机删除证书 {0}？', [x.name]), tr('{0}。\n\n删除后需要用登录文件或二维码恢复。没有备份就无法再用它登录。', [_usedBy(store, x.address)]), action: tr('删除'), danger: true)) await onRemove(x.address);
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                        PopupMenuItem(value: 0, child: Text(tr('导出公钥文件…'))),
+                                        PopupMenuItem(value: 1, child: Text(tr('备份登录文件…'))),
+                                        PopupMenuItem(value: 2, child: Text(tr('复制地址'))),
+                                        PopupMenuItem(value: 3, child: Text(tr('删除…'))),
+                                      ]))),
+                        const SizedBox(height: 8),
+                        Text(tr('公钥文件给服务器，可以公开。登录文件是私钥备份，不要给任何人。'), style: Theme.of(c).textTheme.bodySmall),
                       ]))),
                   actions: [FilledButton(onPressed: () => Navigator.pop(c), child: Text(tr('完成')))],
                 )));

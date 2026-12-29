@@ -46,9 +46,15 @@ String maskHost(String h) {
 
 /// 本机设置与 VPS 列表（应用支持目录 qcc_term.json）。
 class AppStore extends ChangeNotifier {
-  static const maxServers = 12;
+  static const maxServers = 64;
   static const ttlChoices = [30, 60, 120, 240, 360];
   final List<Vps> servers = [];
+
+  /// 分组的显示顺序，包括还没有服务器的分组；'' = 默认分组。组内的顺序就是 [servers] 里的顺序
+  final List<String> groupNames = [];
+
+  /// 收起的分组
+  final Set<String> folded = {};
 
   /// 会话时长（分钟）；服务器可以设得更短。
   int ttlMinutes = 120;
@@ -66,6 +72,9 @@ class AppStore extends ChangeNotifier {
       final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
       servers.addAll([for (final x in j['servers'] as List) Vps.fromJson(x as Map<String, dynamic>)]);
       language = '${j['language'] ?? ''}';
+      groupNames.addAll([for (final x in j['groups'] as List? ?? const []) '$x']);
+      folded.addAll([for (final x in j['folded'] as List? ?? const []) '$x']);
+      _syncGroups();
       final t = (j['ttl'] as num?)?.toInt();
       if (ttlChoices.contains(t)) ttlMinutes = t!;
     } catch (e) {
@@ -76,12 +85,20 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> save() async {
+  Future<void> _writing = Future.value();
+
+  /// 依次写入：连续拖动时不会有两次写入互相覆盖
+  Future<void> save() {
+    _syncGroups();
     notifyListeners();
+    return _writing = _writing.then((_) => _write(), onError: (Object _) => _write());
+  }
+
+  Future<void> _write() async {
     final f = _file;
     if (f == null) return;
     final t = File('${f.path}.tmp');
-    await t.writeAsString(const JsonEncoder.withIndent(' ').convert({'version': 1, 'ttl': ttlMinutes, if (language.isNotEmpty) 'language': language, 'servers': servers}), flush: true);
+    await t.writeAsString(const JsonEncoder.withIndent(' ').convert({'version': 1, 'ttl': ttlMinutes, if (language.isNotEmpty) 'language': language, 'groups': groupNames, if (folded.isNotEmpty) 'folded': [...folded], 'servers': servers}), flush: true);
     await t.rename(f.path);
   }
 
@@ -100,11 +117,77 @@ class AppStore extends ChangeNotifier {
     }
   }
 
-  Map<String, List<Vps>> get groups {
-    final m = <String, List<Vps>>{};
+  // ---- 分组 ----
+
+  static String groupTitle(String g) => g.isEmpty ? tr('默认') : g;
+
+  /// 用户输入的分组名 → 保存用的名称
+  static String groupKey(String s) => s.trim() == tr('默认') ? '' : s.trim();
+
+  /// 服务器用到、但还没有登记的分组排到最后；去掉重复
+  void _syncGroups() {
     for (final v in servers) {
-      (m[v.group.isEmpty ? tr('默认') : v.group] ??= []).add(v);
+      v.group = groupKey(v.group);
     }
+    final all = {...groupNames, for (final v in servers) v.group};
+    groupNames
+      ..clear()
+      ..addAll(all);
+    folded.retainWhere(all.contains);
+  }
+
+  /// 按显示顺序列出各组。默认分组里没有服务器时不显示。
+  Map<String, List<Vps>> get groups {
+    final m = {for (final g in groupNames) g: <Vps>[]};
+    for (final v in servers) {
+      (m[v.group] ??= []).add(v);
+    }
+    if (m['']?.isEmpty ?? false) m.remove('');
     return m;
+  }
+
+  /// 新建分组；重名返回 false
+  bool addGroup(String name) {
+    final g = groupKey(name);
+    if (g.isEmpty || groupNames.contains(g)) return false;
+    groupNames.add(g);
+    return true;
+  }
+
+  /// 重命名分组；与别的分组重名返回 false
+  bool renameGroup(String from, String name) {
+    final to = groupKey(name);
+    if (to == from) return true;
+    final i = groupNames.indexOf(from);
+    if (to.isEmpty || i < 0 || groupNames.contains(to)) return false;
+    groupNames[i] = to;
+    if (folded.remove(from)) folded.add(to);
+    for (final v in servers) {
+      if (v.group == from) v.group = to;
+    }
+    return true;
+  }
+
+  /// 删除分组：里面的服务器移到默认分组，不会被删除
+  void removeGroup(String g) {
+    if (g.isEmpty) return;
+    for (final v in servers) {
+      if (v.group == g) v.group = '';
+    }
+    groupNames.remove(g);
+  }
+
+  /// 把服务器移到分组 [group] 里 [near] 的前面或后面；没有 [near] 时放在最后
+  void moveServer(Vps v, String group, {Vps? near, bool after = true}) {
+    if (near == v || !servers.remove(v)) return;
+    v.group = group;
+    final i = near == null ? -1 : servers.indexOf(near);
+    servers.insert(i < 0 ? servers.length : after ? i + 1 : i, v);
+  }
+
+  /// 把分组 [g] 移到 [near] 的前面或后面
+  void moveGroup(String g, String near, {required bool after}) {
+    if (g == near || !groupNames.contains(near) || !groupNames.remove(g)) return;
+    groupNames.insert(groupNames.indexOf(near) + (after ? 1 : 0), g);
   }
 }

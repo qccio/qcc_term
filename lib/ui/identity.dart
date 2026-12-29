@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -8,7 +9,9 @@ import 'package:qcc_core/qcc_core.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../i18n/i18n.dart';
+import '../model/store.dart';
 import '../model/vault.dart';
+import 'cert_list.dart';
 import 'dialogs.dart';
 
 String get noFileAccess => tr('保存窗口没有打开：应用缺少文件访问权限。请检查 macos/Runner 下两个 .entitlements 里的 files.user-selected.read-write，然后完全退出并重新编译。');
@@ -17,19 +20,23 @@ String get noFileAccess => tr('保存窗口没有打开：应用缺少文件访�
 Future<String?> createCert(BuildContext context, Vault vault) => Navigator.of(context).push(MaterialPageRoute<String>(builder: (_) => IdentityPage(vault)));
 
 /// 选择登录证书。一张都没有时直接进入新建或恢复。
-Future<String?> pickCert(BuildContext context, Vault vault, String title, {String? current}) async {
+Future<String?> pickCert(BuildContext context, Vault vault, AppStore store, String title, {String? current}) async {
   if (vault.certs.isEmpty) return createCert(context, vault);
   final r = await showDialog<String>(
       context: context,
-      builder: (c) => SimpleDialog(title: Text(title), children: [
-            for (final x in vault.certs)
-              SimpleDialogOption(
-                  onPressed: x.address == current ? null : () => Navigator.pop(c, x.address),
-                  child: ListTile(leading: const Icon(Icons.badge_outlined), title: Text(x.address == current ? tr('{0}（正在使用）', [x.name]) : x.name), subtitle: Text(x.address, style: const TextStyle(fontSize: 12)))),
-            SimpleDialogOption(
-                onPressed: () => Navigator.pop(c, ''),
-                child: ListTile(leading: Icon(Icons.add), title: Text(tr('新建或恢复证书…')), subtitle: Text(tr('每台服务器单独一张，一张泄露不影响其他服务器'), style: TextStyle(fontSize: 12)))),
-          ]));
+      builder: (c) {
+        final size = MediaQuery.sizeOf(c), w = min(1020.0, size.width - 130);
+        return AlertDialog(
+            title: Text(title),
+            content: SizedBox(
+                width: w,
+                height: CertList.heightFor(vault.certs.length, w, size.height - 260),
+                child: CertList(vault: vault, store: store, current: current, autofocus: true, onPick: (x) => Navigator.pop(c, x.address))),
+            actions: [
+              Tooltip(message: tr('每台服务器单独一张，一张泄露不影响其他服务器'), child: OutlinedButton.icon(onPressed: () => Navigator.pop(c, ''), icon: const Icon(Icons.add, size: 18), label: Text(tr('新建或恢复证书…')))),
+              TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('取消'))),
+            ]);
+      });
   return r == '' && context.mounted ? createCert(context, vault) : r;
 }
 
